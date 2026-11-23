@@ -8,7 +8,7 @@ use regex::Regex;
 
 use crate::content_processor::base_processor::{ProcessorConfig, StoredUrlFn, convert_url_to_relative, is_relevant};
 use crate::content_processor::content_processor::ContentProcessor;
-use crate::engine::found_url::UrlSource;
+use crate::engine::found_url::{UrlSource, decode_attribute_value};
 use crate::engine::found_urls::FoundUrls;
 use crate::engine::parsed_url::ParsedUrl;
 use crate::export::utils::offline_url_converter::OfflineUrlConverter;
@@ -591,9 +591,10 @@ impl HtmlProcessor {
     /// `imagesrcset`. `None` when the value stays as it is (empty, fragment, non-HTTP scheme,
     /// `--ignore-regex` match). `attribute` is also the src/srcset hint of the conversion.
     fn convert_attribute_value(&self, attribute: &str, value_raw: &str, parsed_base_url: &ParsedUrl) -> Option<String> {
-        // Decode HTML entities in URL values (fixes Astro image query params like &#38; → &)
-        let value_decoded = html_entity_decode(value_raw);
-        let value = value_decoded.as_str();
+        // The URL a browser reads from the attribute (an Astro image query written with &#38;,
+        // a WordPress one with &#038;)
+        let value_decoded = decode_attribute_value(value_raw);
+        let value = &*value_decoded;
 
         // Ignore empty value, data URI, anchor, or non-http scheme
         if value.is_empty() || value.starts_with('#') || RE_NON_HTTP_SCHEME.is_match(value) {
@@ -1714,6 +1715,26 @@ mod tests {
         )
         .convert_url_to_relative(false);
         assert_eq!(stored, "_image.01662772d3.svg");
+    }
+
+    #[test]
+    fn a_link_written_with_character_references_points_to_the_stored_file() {
+        // The offline form of a link is that of the URL a browser reads from it.
+        let processor = HtmlProcessor::new(make_config());
+        let page = ParsedUrl::parse("https://example.com/", None);
+        let convert = |href: &str| {
+            let mut html = format!(r#"<html><head></head><body><a href="{href}">x</a></body></html>"#);
+            processor.apply_content_changes_for_offline_version(&mut html, ContentTypeId::Html, &page, false);
+            html
+        };
+        for (written, plain) in [
+            ("/t.html?a=1&#038;b=2", "/t.html?a=1&b=2"),
+            ("/dir&#x2F;p.html", "/dir/p.html"),
+            ("/caf&eacute;.html", "/café.html"),
+        ] {
+            assert_eq!(convert(written), convert(plain), "{written}");
+            assert!(!convert(plain).contains(plain), "{plain} is rewritten");
+        }
     }
 
     #[test]
