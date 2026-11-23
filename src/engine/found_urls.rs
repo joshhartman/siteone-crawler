@@ -56,9 +56,13 @@ impl FoundUrls {
         source_url: &str,
         source: UrlSource,
     ) {
-        if is_url_valid_for_crawling(url) || (source != UrlSource::InlineScriptSrc && has_mistyped_http_scheme(url)) {
+        // Judged as normalized: in an HTML attribute `mailto&#58;x` is a mailto link
+        let found_url = FoundUrl::new(url, source_url, source);
+        if is_url_valid_for_crawling(&found_url.url)
+            || (source != UrlSource::InlineScriptSrc && has_mistyped_http_scheme(&found_url.url))
+        {
             let offset = offset + (url.len() - url.trim_ascii_start().len());
-            self.add_url(FoundUrl::new(url, source_url, source).with_details(Some(offset), text));
+            self.add_url(found_url.with_details(Some(offset), text));
         }
     }
 
@@ -159,6 +163,22 @@ mod tests {
             UrlSource::AHref,
         );
         assert_eq!(urls.get_count(), 2);
+    }
+
+    #[test]
+    fn a_url_is_judged_as_decoded() {
+        // `mailto&#58;…` is a mailto link and `&#35;top` a fragment for a browser.
+        let mut urls = FoundUrls::new();
+        for url in [
+            "mailto&#58;someone@example.com",
+            "&#35;top",
+            "javascript&colon;void(0)",
+            "/page?a=1&#038;b=2",
+        ] {
+            urls.add_url_with_details(url, 0, None, "https://example.com/", UrlSource::AHref);
+        }
+        let found: Vec<&str> = urls.get_urls().values().map(|found| found.url.as_str()).collect();
+        assert_eq!(found, ["/page?a=1&b=2"]);
     }
 
     #[test]

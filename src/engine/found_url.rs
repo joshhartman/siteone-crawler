@@ -1,8 +1,11 @@
 // SiteOne Crawler - FoundUrl
 // (c) Jan Reges <jan.reges@siteone.cz>
 
+use std::borrow::Cow;
+
 use once_cell::sync::Lazy;
 use regex::Regex;
+use scraper::Html;
 
 use super::parsed_url::ParsedUrl;
 
@@ -49,6 +52,23 @@ impl UrlSource {
             UrlSource::Sitemap => "sitemap",
             UrlSource::UrlList => "url list",
         }
+    }
+
+    /// Whether a URL of this source is the value of an HTML attribute, where a browser decodes
+    /// character references (`&#038;`, `&eacute;`); stylesheet and script text has none.
+    pub fn is_html_attribute(&self) -> bool {
+        matches!(
+            self,
+            UrlSource::AHref
+                | UrlSource::ImgSrc
+                | UrlSource::ImgSrcset
+                | UrlSource::InputSrc
+                | UrlSource::SourceSrc
+                | UrlSource::VideoSrc
+                | UrlSource::AudioSrc
+                | UrlSource::ScriptSrc
+                | UrlSource::LinkHref
+        )
     }
 
     /// Convert from integer source code.
@@ -103,7 +123,7 @@ pub struct FoundUrl {
 
 impl FoundUrl {
     pub fn new(url: &str, source_url: &str, source: UrlSource) -> Self {
-        let normalized = normalize_url(url, source_url);
+        let normalized = normalize_url(url, source_url, source.is_html_attribute());
         Self {
             url: normalized,
             source_url: source_url.to_string(),
@@ -132,18 +152,40 @@ impl std::fmt::Display for FoundUrl {
     }
 }
 
+/// `value` with its character references decoded as the HTML parser decodes them in an attribute
+/// value, once: `&#038;` and `&#x26;` are `&`, `&eacute;` is `é`, `&nbsp;` a non-breaking space,
+/// `&amp;amp;` the text `&amp;`; `&copy=1` (a legacy name before `=`, a letter or a digit) and an
+/// unknown name stay as written.
+pub fn decode_attribute_value(value: &str) -> Cow<'_, str> {
+    if !value.contains('&') {
+        return Cow::Borrowed(value);
+    }
+    let tag = format!("<a href=\"{}\">", value.replace('"', "&quot;"));
+    let fragment = Html::parse_fragment(&tag);
+    let decoded = fragment
+        .tree
+        .nodes()
+        .filter_map(|node| node.value().as_element())
+        .find_map(|element| element.attr("href"));
+    Cow::Owned(decoded.unwrap_or(value).to_string())
+}
+
 /// Normalize URL and remove strange characters/behavior.
 /// Remove unwanted http(s)://SAME_DOMAIN:SAME_OPTIONAL_PORT prefix when it matches the source URL.
-fn normalize_url(url: &str, source_url: &str) -> String {
+/// `html_attribute`: the URL is the value of an HTML attribute, as written in the page.
+fn normalize_url(url: &str, source_url: &str, html_attribute: bool) -> String {
     // An HTML attribute URL may be surrounded by ASCII whitespace that is not part of it ("valid URL
     // potentially surrounded by spaces"): strip it first, or ` /x` would become `%20/x`.
+    // Replace HTML entities: all of them in an HTML attribute (before the whitespace, which may
+    // be written as `&#32;`), elsewhere only the ampersand, as before
+    let url = if html_attribute {
+        decode_attribute_value(url)
+    } else {
+        Cow::Owned(url.replace("&#38;", "&").replace("&amp;", "&"))
+    };
     let url = url.trim_matches(|c: char| c.is_ascii_whitespace());
-    // Replace HTML entities and escape sequences
-    let mut normalized = url
-        .replace("&#38;", "&")
-        .replace("&amp;", "&")
-        .replace("\\ ", "%20")
-        .replace(' ', "%20");
+    // Replace escape sequences
+    let mut normalized = url.replace("\\ ", "%20").replace(' ', "%20");
 
     // Trim leading quotes/tabs/spaces
     normalized = normalized.trim_start_matches(['"', '\'', '\t', ' ']).to_string();
@@ -209,6 +251,42 @@ mod tests {
         ] {
             let found = FoundUrl::new(raw, "https://example.com/", UrlSource::AHref);
             assert_eq!(found.url, expected, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn character_references_of_an_html_attribute_are_decoded_as_a_browser_does() {
+        for (raw, expected) in [
+            // Numeric references, also zero-padded (as WordPress writes `&`) and hexadecimal
+            ("/t?a=1&#038;b=2", "/t?a=1&b=2"),
+            ("/t?a=1&#x26;b=2", "/t?a=1&b=2"),
+            ("/dir&#x2F;p.html", "/dir/p.html"),
+            // Named references
+            ("/caf&eacute;.html", "/café.html"),
+            ("/t?a=1&amp;b=2", "/t?a=1&b=2"),
+            // A non-breaking space is part of the URL (only ASCII whitespace around it is not)
+            ("&nbsp;/x.html", "\u{a0}/x.html"),
+            ("&#32;/x.html&#10;", "/x.html"),
+            // Decoded once: `&amp;amp;` is the text `&amp;`
+            ("/t?a=1&amp;amp;b=2", "/t?a=1&amp;b=2"),
+            ("/t?a=1&#38;amp;b=2", "/t?a=1&amp;b=2"),
+            // No reference: a legacy name before `=` or a letter, an unknown name, a bare `&`
+            ("/t?a=1&copy=2&section=3", "/t?a=1&copy=2&section=3"),
+            ("/t?a=1&b=2&unknown;=3", "/t?a=1&b=2&unknown;=3"),
+        ] {
+            for source in [UrlSource::AHref, UrlSource::ImgSrc, UrlSource::LinkHref] {
+                let found = FoundUrl::new(raw, "https://example.com/", source);
+                assert_eq!(found.url, expected, "{raw:?} {source:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_ampersand_is_decoded_outside_html_attributes() {
+        // Stylesheet and script text is not HTML: `&eacute;` there is not `é`.
+        for source in [UrlSource::CssUrl, UrlSource::JsUrl, UrlSource::InlineScriptSrc] {
+            let found = FoundUrl::new("/caf&eacute;.png?a=1&amp;b=2&#38;c=3", "https://example.com/", source);
+            assert_eq!(found.url, "/caf&eacute;.png?a=1&b=2&c=3", "{source:?}");
         }
     }
 

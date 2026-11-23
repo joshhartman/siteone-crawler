@@ -9252,6 +9252,57 @@ fn non_breaking_space_around_a_url_is_part_of_the_url() {
     assert!(!heads.iter().any(|head| head.starts_with("GET /x ")), "{heads:#?}");
 }
 
+/// A browser decodes the character references of a URL attribute before it resolves the URL:
+/// `&#038;` and `&#x26;` are `&`, `&eacute;` is `é`, `&#x2F;` is `/`, once (`&amp;amp;` is the
+/// text `&amp;`). `&copy=2` in a query is no reference, and a decoded `mailto:` is no page.
+#[test]
+fn character_references_in_a_url_attribute_are_decoded() {
+    let server = RecordingServer::start(vec![Route {
+        path: "/",
+        headers: vec![("Content-Type", "text/html; charset=utf-8".to_string())],
+        body: r#"<html><head><title>Home</title></head><body>
+<a href="t?a=1&#038;b=2">a</a> <a href="t?c=1&#x26;d=2">b</a> <a href="caf&eacute;">c</a>
+<a href="dir&#x2F;p">d</a> <a href="t?e=1&amp;amp;f=2">e</a> <a href="t?g=1&copy=2">f</a>
+<a href="mailto&#58;someone@example.com">g</a> <img src="i.png?w=1&#38;h=2" alt="">
+</body></html>"#
+            .as_bytes()
+            .to_vec(),
+    }]);
+    let output = run_crawler(&[
+        NO_CONFIG_FILE,
+        &format!("--url={}", server.url()),
+        LOCAL_ANALYZERS,
+        "--http-cache-dir=",
+        "--output-html-report=",
+        "--output-json-file=",
+        "--output-text-file=",
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let heads = server.requests();
+    for path in [
+        "/t?a=1&b=2",
+        "/t?c=1&d=2",
+        "/caf%C3%A9",
+        "/dir/p",
+        "/t?e=1&amp;f=2",
+        "/t?g=1&copy=2",
+        "/i.png?w=1&h=2",
+    ] {
+        assert!(
+            heads.iter().any(|head| head.starts_with(&format!("GET {path} "))),
+            "{path}: {heads:#?}"
+        );
+    }
+    assert!(!heads.iter().any(|head| head.contains("mailto")), "{heads:#?}");
+    assert_eq!(heads.len(), 9, "robots.txt, the page and its seven URLs: {heads:#?}");
+}
+
 /// A link whose scheme is a typo of http or https cannot be opened by a visitor: it is reported
 /// as skipped with its own reason and never requested. Other schemes stay silently skipped.
 #[test]
