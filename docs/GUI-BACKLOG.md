@@ -142,21 +142,20 @@ crawler as it is. Each entry says what the GUI does instead today.
       (`new URL(location.href)`); telling the two apart needs the style blocks to be cut out of
       the page first.
 
-19. **HTML character references in a URL attribute.** `FoundUrl::normalize_url` decodes only
-    `&amp;` and `&#38;`; every other reference is taken literally. Seen in crawls of a local
-    page (not fixed):
-    - `href="caf&eacute;.html"` is requested as `/caf&eacute;.html`: a 404 for a page that
-      exists and that a browser opens.
-    - `href="t.html?a=1&#038;b=2"` (how WordPress writes `&`), `?c=1&#x26;d=2` and
-      `dir&#x2F;p.html` are not requested at all.
-    - With `--browser`, Chromium writes a non-breaking space in an attribute as `&nbsp;`, so
-      the link of item 18 is reported as `/&nbsp;/x`, not `/%C2%A0/x` (a 404 either way, under
-      the wrong URL).
-
-    The GUI's own reading of a page parses the HTML and so decodes them: for such a link it
-    finds no reference ("not found on the page", no line). The fix belongs in the crawler:
-    decode the character references of an HTML attribute value before `normalize_url` (not in
-    stylesheet or script text).
+19. **HTML character references in a URL attribute.** *Done in the crawler.* Only `&amp;` and
+    `&#38;` were decoded in a found URL, so `href="caf&eacute;.html"` was a false 404,
+    `href="t.html?a=1&#038;b=2"` (how WordPress writes `&`), `?c=1&#x26;d=2` and
+    `dir&#x2F;p.html` were not requested at all, and with `--browser` (Chromium writes a
+    non-breaking space in an attribute as `&nbsp;`) the link of item 18 was reported as
+    `/&nbsp;/x`. Now the value of an HTML attribute (`href`, `src`, `srcset`, …) is decoded
+    as the HTML parser decodes it, once (`&amp;amp;` is the text `&amp;`; `&copy=1` in a query
+    is no reference), before the URL is judged (`mailto&#58;x` is a mailto link) and
+    normalized. The offline export rewrites such a link to the stored file. Stylesheet and
+    script text is not HTML: there only the ampersand is decoded, as before.
+    *Left:* a `url()` in an inline `style="…"` attribute is found by the stylesheet pattern
+    and so decoded like stylesheet text (`url(&quot;/a.png&quot;)` is not read as a browser
+    reads it); `normalize_url` still drops a quote or `&` at the end of a URL, so
+    `?q=&quot;x&quot;` would be requested as `?q="x` (from the code, not seen in a crawl).
 
 ## Requests
 
