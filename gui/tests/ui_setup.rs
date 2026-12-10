@@ -10,7 +10,9 @@ use eframe::egui::accesskit::{Role, Toggled};
 use eframe::egui::{self, Key, Modifiers};
 use egui_kittest::kittest::{NodeT, Queryable};
 use siteone_crawler_gui::app::{App, Page};
-use siteone_crawler_gui::model::config::{ACTION_LINK_PATTERNS, Value};
+use siteone_crawler_gui::model::config::{ACTION_LINK_PATTERNS, CrawlConfig, Value};
+use siteone_crawler_gui::model::profiles::{self, Profile, Session};
+use siteone_crawler_gui::model::schema::OptionSchema;
 use ui_common::{Env, LARGE, harness, settle, shows_text};
 
 fn preview(app: &App) -> Vec<String> {
@@ -681,7 +683,7 @@ fn keyboard_shortcuts_switch_pages() {
 }
 
 #[test]
-fn the_session_is_restored_after_a_restart() {
+fn a_restart_restores_the_form_but_not_the_url() {
     let env = Env::new();
     {
         let mut harness = harness(env.app(), LARGE, egui::Theme::Light);
@@ -692,8 +694,31 @@ fn the_session_is_restored_after_a_restart() {
         harness.state_mut().flush();
     }
     let app = env.app();
-    assert_eq!(app.session.config.url, "https://example.com/again");
+    assert_eq!(app.session.config.url, "");
     assert_eq!(app.session.config.values.get("--single-page"), Some(&Value::Bool(true)));
+}
+
+#[test]
+fn a_restart_with_a_profile_starts_with_the_url_of_the_profile() {
+    let env = Env::new();
+    let schema = OptionSchema::load();
+    let paths = env.paths();
+    let profile = Profile {
+        name: "Shop".to_string(),
+        config: CrawlConfig::new("https://shop.example/"),
+    };
+    let slug = profiles::save(&paths.profiles_dir(), &profile, &schema).expect("profile saved");
+    // The last session: the profile, with another URL typed over its own.
+    let last = Session {
+        profile: Some(slug),
+        config: CrawlConfig::new("https://shop.example/typed"),
+    };
+    last.save(&paths, &schema).expect("session saved");
+
+    let app = env.app();
+    assert_eq!(app.profile_name(), Some("Shop"));
+    assert_eq!(app.session.config.url, "https://shop.example/");
+    assert!(!app.is_modified());
 }
 
 #[test]

@@ -565,7 +565,12 @@ impl App {
         app.refresh_profiles();
         if let Some(slug) = session.profile.clone() {
             match app.load_baseline(&slug) {
-                Ok(()) => {}
+                // The session keeps no URL: with a profile, the form starts with the profile's.
+                Ok(()) => {
+                    if let Some(baseline) = &app.baseline {
+                        app.session.config.url = baseline.config.url.clone();
+                    }
+                }
                 Err(error) => {
                     app.toasts.warning(format!(
                         "The profile “{slug}” of the last session could not be loaded ({error}). The configuration is kept without a profile."

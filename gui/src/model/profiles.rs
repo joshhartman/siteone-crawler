@@ -137,7 +137,8 @@ pub fn rename(dir: &Path, slug: &str, new_name: &str, schema: &OptionSchema) -> 
     Ok(new_slug)
 }
 
-/// The working configuration, autosaved so a restart restores the form.
+/// The working configuration, autosaved so a restart restores the form: all of it but the URL,
+/// which is never written. The app starts with an empty URL, or with the selected profile's.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Session {
@@ -150,13 +151,16 @@ impl Session {
     /// Loads the session; a damaged file is set aside (notice), dropped values are reported.
     pub fn load(paths: &AppPaths, schema: &OptionSchema) -> (Recovered<Session>, Vec<String>) {
         let mut loaded: Recovered<Session> = storage::load_or_recover(&paths.session_file(), SCHEMA_VERSION);
-        let (config, dropped) = loaded.value.config.normalized(schema);
+        let (mut config, dropped) = loaded.value.config.normalized(schema);
+        // A file of an earlier version holds the URL of its session.
+        config.url.clear();
         loaded.value.config = config;
         (loaded, dropped)
     }
 
     pub fn save(&self, paths: &AppPaths, schema: &OptionSchema) -> io::Result<()> {
-        let (config, _) = self.config.normalized(schema);
+        let (mut config, _) = self.config.normalized(schema);
+        config.url.clear();
         let clean = Session {
             profile: self.profile.clone(),
             config,
@@ -237,8 +241,19 @@ mod tests {
         };
         session.config.ai_enabled = true;
         session.save(&paths, &schema).expect("saved");
+        // All of it but the URL, which is not written.
+        let text = fs::read_to_string(paths.session_file()).expect("text");
+        assert!(!text.contains("example.com"), "{text}");
+        session.config.url.clear();
         let (loaded, dropped) = Session::load(&paths, &schema);
         assert_eq!(loaded.value, session);
         assert!(loaded.notice.is_none() && dropped.is_empty());
+
+        // A file of an earlier version holds a URL: it is not restored.
+        let earlier = text.replace(r#""url": """#, r#""url": "https://example.com/""#);
+        assert_ne!(earlier, text);
+        fs::write(paths.session_file(), earlier).expect("written");
+        let (loaded, _) = Session::load(&paths, &schema);
+        assert_eq!(loaded.value, session);
     }
 }

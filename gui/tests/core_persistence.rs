@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use siteone_crawler_gui::app::{AUTOSAVE_DELAY, App, AppDeps, CrawlerProbe, NoDialogs};
+use siteone_crawler_gui::model::config::Value;
 use siteone_crawler_gui::model::paths::AppPaths;
 use siteone_crawler_gui::model::profiles::Session;
 use siteone_crawler_gui::model::schema::OptionSchema;
@@ -114,10 +115,17 @@ fn stored(app: &App) -> Option<String> {
     app.secret_store.get(ACCOUNT).expect("get")
 }
 
-fn session_url(app: &App) -> String {
+/// Changes the working configuration (the URL is not part of the saved session).
+fn set_workers(app: &mut App, workers: &str) {
+    let value = Value::Text(workers.to_string());
+    app.session.config.values.insert("--workers".to_string(), value);
+}
+
+/// `--workers` of the stored session.
+fn stored_workers(app: &App) -> Option<Value> {
     let schema = OptionSchema::load();
     let (loaded, _) = Session::load(&app.paths, &schema);
-    loaded.value.config.url
+    loaded.value.config.values.get("--workers").cloned()
 }
 
 fn has_toast(app: &App, tone: Tone, needle: &str) -> bool {
@@ -136,14 +144,14 @@ fn a_failed_autosave_stays_unsaved_shows_and_is_written_by_the_exit_flush() {
     };
     let mut app = app_with(dir.path(), store);
     let ctx = egui::Context::default();
-    app.session.config.url = "https://new.example/".to_string();
+    set_workers(&mut app, "6");
     app.secrets.set("--http-auth", "new-password");
     autosave(&mut app, &ctx);
     assert!(app.wait_for_background(Duration::from_secs(5)));
 
     // The file part was written, the password not: the failure is shown, nothing counts as saved.
     assert_eq!(stored(&app), None);
-    assert_eq!(session_url(&app), "https://new.example/");
+    assert_eq!(stored_workers(&app), Some(Value::Text("6".to_string())));
     assert!(
         has_toast(&app, Tone::Danger, "Passwords could not be saved"),
         "{:?}",
@@ -199,12 +207,12 @@ fn a_newer_autosave_waits_for_an_older_one_and_ends_up_stored() {
     };
     let mut app = app_with(dir.path(), store);
     let ctx = egui::Context::default();
-    app.session.config.url = "https://old.example/".to_string();
+    set_workers(&mut app, "4");
     app.secrets.set("--http-auth", "old-password");
     autosave(&mut app, &ctx);
     assert!(gate.wait_entered(), "the first write did not start");
 
-    app.session.config.url = "https://new.example/".to_string();
+    set_workers(&mut app, "6");
     app.secrets.set("--http-auth", "new-password");
     autosave(&mut app, &ctx);
     // The newer write cannot run ahead of the older one that holds the order.
@@ -215,7 +223,7 @@ fn a_newer_autosave_waits_for_an_older_one_and_ends_up_stored() {
     assert!(app.wait_for_background(Duration::from_secs(5)));
     // Without any flush: the newest value is stored, file and password alike.
     assert_eq!(stored(&app).as_deref(), Some("new-password"));
-    assert_eq!(session_url(&app), "https://new.example/");
+    assert_eq!(stored_workers(&app), Some(Value::Text("6".to_string())));
     app.flush();
     assert_eq!(stored(&app).as_deref(), Some("new-password"));
 }

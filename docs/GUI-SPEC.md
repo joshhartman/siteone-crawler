@@ -704,7 +704,7 @@ fixture.
 | What | Where | Notes |
 |---|---|---|
 | Settings | `<config>/settings.json` | crawler path, runs folder, theme, UI scale, window size |
-| Working configuration | `<config>/session.json` | autosaved (debounced) so a restart restores the form; its passwords in the credential store (session scope) |
+| Working configuration | `<config>/session.json` | autosaved (debounced) so a restart restores the form, except the URL, which is never written: the app starts with an empty URL field, or with the URL saved in the selected profile; its passwords in the credential store (session scope) |
 | Profiles | `<config>/profiles/<slug>.json` | name + `CrawlConfig` |
 | Runs | `<runs>/<run-id>/` | `run.json` (meta + configuration snapshot + summary numbers), `events.ndjson`, `console.log`, outputs |
 | External link check | `<runs>/<run-id>/external-links.json` | per link: outcome, status, failure, final URL, title, time, pages found on; `complete: false` for a stopped check; loaded for past runs |
