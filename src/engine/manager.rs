@@ -810,8 +810,9 @@ impl Manager {
         }
 
         // With --force-relative-urls the offline and markdown exports lead every reference to the file its
-        // fetch was stored in, which is known now that the crawl is over (#35)
-        if options.force_relative_urls
+        // fetch was stored in, which is known now that the crawl is over (#35). Every offline export
+        // needs the same lookup to know which targets of a stylesheet were stored as images.
+        if (options.force_relative_urls || options.offline_export_dir.is_some())
             && let (Ok(st), Ok(mut cpm)) = (status.lock(), crawler.get_content_processor_manager().lock())
         {
             cpm.set_stored_url(stored_url_lookup(&st.get_visited_urls()));

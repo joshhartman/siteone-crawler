@@ -15,10 +15,11 @@ use crate::utils;
 /// Predicate that decides whether a domain is allowed (for static files / crawling).
 pub type DomainAllowFn = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
-/// How the crawler stored a URL it visited: its own content, or a redirect to this absolute URL.
+/// How the crawler stored a URL it visited: its own content, of this type, or a redirect to this
+/// absolute URL.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StoredUrl {
-    Content,
+    Content(ContentTypeId),
     Redirect(String),
 }
 
@@ -32,7 +33,7 @@ pub fn stored_url_lookup(visited_urls: &[VisitedUrl]) -> StoredUrlFn {
         .iter()
         .filter_map(|visited| {
             let stored = match visited.status_code {
-                200 | 201 => StoredUrl::Content,
+                200 | 201 => StoredUrl::Content(visited.content_type),
                 301..=308 => {
                     let location = visited.extras.as_ref()?.get("Location")?;
                     StoredUrl::Redirect(utils::get_absolute_url_by_base_url(&visited.url, location))
@@ -85,7 +86,8 @@ pub struct ProcessorConfig {
     /// (`--allowed-domain-for-crawling`).
     pub is_external_domain_allowed_for_crawling: Option<DomainAllowFn>,
     /// How the crawler stored each visited URL, known once the crawl is over (set before the
-    /// offline and markdown exports). Used by `--force-relative-urls`.
+    /// offline and markdown exports). Used by `--force-relative-urls`, and by the offline export
+    /// to link a stylesheet image to the file it is stored in.
     pub stored_url: Option<StoredUrlFn>,
 }
 
@@ -229,6 +231,18 @@ fn stored_target(url: &ParsedUrl, config: &ProcessorConfig) -> Option<ParsedUrl>
         }
     }
     Some(url.clone())
+}
+
+/// Whether the crawler stored what `reference`, found in the file at `base_url`, leads to as an
+/// image: the offline exporter names such a file like the target of an `<img src>`.
+pub fn is_stored_as_image(base_url: &ParsedUrl, reference: &str, config: &ProcessorConfig) -> bool {
+    let Some(stored_url) = config.stored_url.as_ref() else {
+        return false;
+    };
+    // Resolved as the crawl resolved it, to the form of the lookup's keys
+    let absolute = utils::get_absolute_url_by_base_url(&base_url.get_full_url(true, false), reference);
+    let key = ParsedUrl::parse(&absolute, None).get_full_url(true, false);
+    stored_url(&key) == Some(StoredUrl::Content(ContentTypeId::Image))
 }
 
 /// Convert a URL to a relative path for offline use, following the offline-export options of `config`.
@@ -580,7 +594,7 @@ mod tests {
 
     #[test]
     fn stored_url_lookup_tells_content_from_redirects() {
-        let visited = |url: &str, status_code: i32, location: Option<&str>| {
+        let visited = |url: &str, status_code: i32, location: Option<&str>, content_type: ContentTypeId| {
             VisitedUrl::new(
                 String::new(),
                 String::new(),
@@ -589,7 +603,7 @@ mod tests {
                 status_code,
                 0.1,
                 None,
-                ContentTypeId::Html,
+                content_type,
                 None,
                 None,
                 location
@@ -600,13 +614,27 @@ mod tests {
                 None,
             )
         };
+        let html = ContentTypeId::Html;
         let lookup = stored_url_lookup(&[
-            visited("https://example.com:8443/", 200, None),
-            visited("https://example.com/jump", 301, Some("https://www.example.com/landing")),
-            visited("https://example.com/old?page=2", 302, Some("/new")),
-            visited("https://example.com/missing", 404, None),
+            visited("https://example.com:8443/", 200, None, html),
+            visited("https://example.com/img/pattern", 200, None, ContentTypeId::Image),
+            visited(
+                "https://example.com/jump",
+                301,
+                Some("https://www.example.com/landing"),
+                html,
+            ),
+            visited("https://example.com/old?page=2", 302, Some("/new"), html),
+            visited("https://example.com/missing", 404, None, html),
         ]);
-        assert_eq!(lookup("https://example.com:8443/"), Some(StoredUrl::Content));
+        assert_eq!(
+            lookup("https://example.com:8443/"),
+            Some(StoredUrl::Content(ContentTypeId::Html))
+        );
+        assert_eq!(
+            lookup("https://example.com/img/pattern"),
+            Some(StoredUrl::Content(ContentTypeId::Image))
+        );
         assert_eq!(
             lookup("https://example.com/jump"),
             Some(StoredUrl::Redirect("https://www.example.com/landing".to_string()))
@@ -634,7 +662,7 @@ mod tests {
             | "https://example.com/photo.png"
             | "https://www.example.com/about"
             | "https://www.example.com/img/a.png"
-            | "https://www.example.com/landing" => Some(StoredUrl::Content),
+            | "https://www.example.com/landing" => Some(StoredUrl::Content(ContentTypeId::Html)),
             "https://example.com/about" | "https://example.com/img/a.png" => {
                 Some(StoredUrl::Redirect(url.replace("://", "://www.")))
             }

@@ -8,7 +8,9 @@ use std::ops::Range;
 use once_cell::sync::Lazy;
 use regex::Regex;
 
-use crate::content_processor::base_processor::{ProcessorConfig, StoredUrlFn, convert_url_to_relative, is_relevant};
+use crate::content_processor::base_processor::{
+    ProcessorConfig, StoredUrlFn, convert_url_to_relative, is_relevant, is_stored_as_image,
+};
 use crate::content_processor::content_processor::ContentProcessor;
 use crate::content_processor::html_processor::{inline_css, inline_css_at, is_inline_css};
 use crate::engine::found_url::{UrlSource, decode_attribute_value};
@@ -335,8 +337,11 @@ impl ContentProcessor for CssProcessor {
                     }
                 }
 
+                // A target stored as an image has the file name of an `<img src>` target, also
+                // when its URL has no extension (`img/pattern.jpg`)
+                let attribute = is_stored_as_image(url, found_url, &self.config).then_some("src");
                 // Only the URL is replaced: the `url(` as written, the quotes and the whitespace stay
-                let relative_url = convert_url_to_relative(url, found_url, None, &self.config);
+                let relative_url = convert_url_to_relative(url, found_url, attribute, &self.config);
                 format!("{}{}{}", &caps[1], relative_url, &caps[3])
             })
             .to_string();
@@ -889,5 +894,78 @@ mod tests {
             offline(ContentTypeId::Html, "https://example.com/dir/page.html", &html),
             format!("{as_written}<div style=\"background:url(../img/d.png)\" title=\"a &amp; b\"></div>")
         );
+    }
+
+    #[test]
+    fn an_extensionless_image_is_linked_under_its_stored_name() {
+        use crate::content_processor::base_processor::StoredUrl;
+        use crate::export::utils::offline_url_converter::OfflineUrlConverter;
+
+        let stylesheet = ParsedUrl::parse("https://example.com/css/style.css", None);
+        let css = "a{background:url(/img/pattern)} b{background:url(../img/tile)} c{src:url(/fonts/inter)} \
+                   d{background:url(/img/unknown)}";
+        let convert = |config: ProcessorConfig, content_type: ContentTypeId, content: &str| {
+            let mut content = content.to_string();
+            CssProcessor::new(config).apply_content_changes_for_offline_version(
+                &mut content,
+                content_type,
+                &stylesheet,
+                false,
+            );
+            content
+        };
+
+        // Nothing is known about how the targets were stored: named like a page
+        assert_eq!(
+            convert(make_config(), ContentTypeId::Stylesheet, css),
+            "a{background:url(../img/pattern.html)} b{background:url(../img/tile.html)} \
+             c{src:url(../fonts/inter.html)} d{background:url(../img/unknown.html)}"
+        );
+
+        let stored_as_image = || {
+            let mut config = make_config();
+            let stored_url: StoredUrlFn = std::sync::Arc::new(|url: &str| match url {
+                "https://example.com/img/pattern" | "https://example.com/img/tile" => {
+                    Some(StoredUrl::Content(ContentTypeId::Image))
+                }
+                "https://example.com/fonts/inter" => Some(StoredUrl::Content(ContentTypeId::Font)),
+                _ => None,
+            });
+            config.stored_url = Some(stored_url);
+            config
+        };
+        assert_eq!(
+            convert(stored_as_image(), ContentTypeId::Stylesheet, css),
+            "a{background:url(../img/pattern.jpg)} b{background:url(../img/tile.jpg)} \
+             c{src:url(../fonts/inter.html)} d{background:url(../img/unknown.html)}"
+        );
+        // The same in the CSS of a page
+        assert_eq!(
+            convert(
+                stored_as_image(),
+                ContentTypeId::Html,
+                "<style>a{background:url(/img/pattern)}</style><div style=\"background:url(../img/tile)\"></div>"
+            ),
+            "<style>a{background:url(../img/pattern.jpg)}</style><div style=\"background:url(../img/tile.jpg)\"></div>"
+        );
+
+        // The links are the names the offline exporter stores the files under: an image like the
+        // target of an `<img src>`, anything else like the target of an `href`
+        for (url, attribute, linked) in [
+            ("https://example.com/img/pattern", "src", "../img/pattern.jpg"),
+            ("https://example.com/img/tile", "src", "../img/tile.jpg"),
+            ("https://example.com/fonts/inter", "href", "../fonts/inter.html"),
+        ] {
+            let stored = OfflineUrlConverter::new(
+                ParsedUrl::parse("https://example.com/", None),
+                stylesheet.clone(),
+                ParsedUrl::parse(url, None),
+                None,
+                None,
+                Some(attribute),
+            )
+            .convert_url_to_relative(false);
+            assert_eq!(stored, linked, "{url}");
+        }
     }
 }

@@ -4135,6 +4135,108 @@ fn stylesheet_urls_written_with_whitespace_lead_to_the_exported_files() {
     assert_eq!(dangling_references(&export), Vec::<String>::new());
 }
 
+/// An image on a URL without an extension is stored like an `<img src>` target (`img/pattern.jpg`),
+/// and a `url()` of a stylesheet, of a `<style>` element or of a style attribute leads to that
+/// file, in both layouts of the export. A target stored as something else keeps its `.html` name,
+/// and one that answers 404 stays a link to nothing.
+#[test]
+fn a_stylesheet_links_an_extensionless_image_to_its_stored_file() {
+    let url_targets = |text: &str| -> Vec<String> {
+        regex::Regex::new(r"url\(([^)]+)\)")
+            .unwrap()
+            .captures_iter(text)
+            .map(|caps| caps[1].to_string())
+            .collect()
+    };
+    for (name, layout) in [
+        ("offline-css-extensionless", None),
+        (
+            "offline-css-extensionless-preserve",
+            Some("--offline-export-preserve-url-structure"),
+        ),
+    ] {
+        let tmp = TempDir::new(name);
+        let server = RecordingServer::start(vec![
+            Route {
+                path: "/",
+                headers: vec![("Content-Type", "text/html; charset=utf-8".to_string())],
+                body: br#"<html><head><title>Home</title><link rel="stylesheet" href="/css/style.css">
+<style>h1{background:url(/img/pattern)}</style></head>
+<body><h1>Home</h1><p style="background:url(/img/tile)">x</p></body></html>"#
+                    .to_vec(),
+            },
+            Route {
+                path: "/css/style.css",
+                headers: vec![("Content-Type", "text/css".to_string())],
+                body: b"body{background:url(/img/pattern)} p{background:url(../img/tile)} \
+                        i{background:url(/img/blob)} b{background:url(/img/missing)}"
+                    .to_vec(),
+            },
+            Route {
+                path: "/img/pattern",
+                headers: vec![("Content-Type", "image/png".to_string())],
+                body: PNG_1X1.to_vec(),
+            },
+            Route {
+                path: "/img/tile",
+                headers: vec![("Content-Type", "image/png".to_string())],
+                body: PNG_1X1.to_vec(),
+            },
+            Route {
+                path: "/img/blob",
+                headers: vec![("Content-Type", "application/octet-stream".to_string())],
+                body: b"blob".to_vec(),
+            },
+        ]);
+        let export = tmp.path.join("export");
+        let url = format!("--url={}", server.url());
+        let export_dir = format!("--offline-export-dir={}", export.display());
+        let mut args = vec![NO_CONFIG_FILE, &url, LOCAL_ANALYZERS, "--http-cache-dir=", &export_dir];
+        args.extend(layout);
+
+        let output = run_crawler(&args);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let css = std::fs::read_to_string(export.join("css/style.css")).expect("css/style.css");
+        let targets = url_targets(&css);
+        assert_eq!(targets.len(), 4, "{name}: {css}");
+        for target in &targets {
+            assert_eq!(
+                export.join("css").join(target).is_file(),
+                !target.contains("missing"),
+                "{name}: {target} in {css}"
+            );
+        }
+        if layout.is_none() {
+            assert_eq!(
+                css,
+                "body{background:url(../img/pattern.jpg)} p{background:url(../img/tile.jpg)} \
+                 i{background:url(../img/blob.html)} b{background:url(../img/missing.html)}"
+            );
+        }
+        // The same two images from the CSS of the page
+        let index = std::fs::read_to_string(export.join("index.html")).expect("index.html");
+        let mut image_links = url_targets(&index);
+        image_links.extend(targets.iter().take(2).map(|target| format!("css/{target}")));
+        assert_eq!(image_links.len(), 4, "{name}: {index}");
+        for link in &image_links {
+            assert_eq!(
+                std::fs::read(export.join(link)).ok().as_deref(),
+                Some(&PNG_1X1[..]),
+                "{name}: {link}"
+            );
+        }
+        let dangling = dangling_references(&export);
+        assert_eq!(dangling.len(), 1, "{name}: {dangling:?}");
+        assert!(dangling[0].contains("missing"), "{name}: {dangling:?}");
+    }
+}
+
 /// A 1×1 PNG: binary, not valid UTF-8.
 const PNG_1X1: [u8; 68] = [
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00,
