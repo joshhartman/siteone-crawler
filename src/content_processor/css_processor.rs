@@ -268,4 +268,39 @@ mod tests {
         urls.sort();
         assert_eq!(urls, ["/fonts/c.woff2", "/fonts/d.woff", "/img/a.png", "/img/b.png"]);
     }
+
+    #[test]
+    fn a_stylesheet_url_with_a_non_http_scheme_stays_as_written_offline() {
+        let processor = CssProcessor::new(make_config());
+        let stylesheet = ParsedUrl::parse("https://example.com/css/style.css", None);
+        let convert = |url: &str| {
+            let mut css = format!("a{{background:url({url})}}");
+            processor.apply_content_changes_for_offline_version(
+                &mut css,
+                ContentTypeId::Stylesheet,
+                &stylesheet,
+                false,
+            );
+            css["a{background:url(".len()..css.len() - 2].to_string()
+        };
+        // An http URL or a relative path is converted; `1:x` has no scheme (a scheme starts with a letter)
+        assert_eq!(
+            ["HTTPS://OTHER.EXAMPLE/x", "1:x", "/a:b", "a/b:c"].map(convert),
+            [
+                "../css/HTTPS_//OTHER.EXAMPLE_/x.examp",
+                "../css/1_x.html",
+                "../a_b.html",
+                "../css/a/b_c.html"
+            ]
+        );
+        let as_written = [
+            "android-app://com.example/x",
+            "web+app:x",
+            "ftp://127.0.0.1/x",
+            "data:image/png;base64,AAAA",
+            "http:x",
+            "#frag",
+        ];
+        assert_eq!(as_written.map(convert), as_written);
+    }
 }

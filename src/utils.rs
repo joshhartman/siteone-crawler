@@ -742,6 +742,28 @@ pub fn get_content_type_name_by_id(content_type_id: ContentTypeId) -> &'static s
     content_type_id.name()
 }
 
+/// The scheme of `url` without its colon, as RFC 3986 and browsers read it: a letter followed by
+/// letters, digits, `+`, `-` or `.` up to the first colon. `None` for a URL without a scheme
+/// (`/a:b`, `a/b:c`, `?q=a:b`, `1:x`).
+pub fn url_scheme(url: &str) -> Option<&str> {
+    let (scheme, _) = url.split_once(':')?;
+    let mut chars = scheme.chars();
+    let valid =
+        chars.next()?.is_ascii_alphabetic() && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    valid.then_some(scheme)
+}
+
+/// Whether `url` has a scheme other than `http://` or `https://` (`mailto:`, `tel:`, `data:`,
+/// `android-app://`, ...): the crawl never requests such a URL and the exports leave it as written.
+/// `http:x`, without a slash after the colon, counts as one too.
+pub fn has_non_http_scheme(url: &str) -> bool {
+    let Some(scheme) = url_scheme(url) else {
+        return false;
+    };
+    let is_http = scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https");
+    !(is_http && url[scheme.len() + 1..].starts_with('/'))
+}
+
 pub fn is_href_for_requestable_resource(href: &str) -> bool {
     if href.starts_with('#') {
         return false;
@@ -756,18 +778,7 @@ pub fn is_href_for_requestable_resource(href: &str) -> bool {
         return false;
     }
 
-    // Check if href starts with a scheme that is not http/https
-    use once_cell::sync::Lazy;
-    static RE_HAS_SCHEME: Lazy<Regex> = Lazy::new(|| Regex::new(r"^[a-zA-Z0-9]+:").unwrap());
-    static RE_IS_HTTP: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)^https?:/").unwrap());
-    let has_scheme = RE_HAS_SCHEME.is_match(href);
-    let is_http = RE_IS_HTTP.is_match(href);
-
-    if has_scheme && !is_http {
-        return false;
-    }
-
-    true
+    !has_non_http_scheme(href)
 }
 
 pub fn get_absolute_url_by_base_url(base_url: &str, target_url: &str) -> String {
@@ -1467,6 +1478,72 @@ mod tests {
     #[test]
     fn requestable_data_uri() {
         assert!(!is_href_for_requestable_resource("data:text/html"));
+    }
+
+    #[test]
+    fn a_scheme_is_read_as_rfc_3986_defines_it() {
+        for (url, scheme) in [
+            ("android-app://com.example/x", "android-app"),
+            ("ms-windows-store://pdp", "ms-windows-store"),
+            ("web+app:x", "web+app"),
+            ("x.y-z+1:anything", "x.y-z+1"),
+            ("MAILTO:a@example.com", "MAILTO"),
+            ("https://example.com/", "https"),
+        ] {
+            assert_eq!(url_scheme(url), Some(scheme), "{url}");
+        }
+        for url in [
+            "/a:b",
+            "./a:b",
+            "a/b:c",
+            "?q=a:b",
+            "page.html?x=a:b",
+            "1:x",
+            ":x",
+            "",
+            "//cdn.example.com/x",
+        ] {
+            assert_eq!(url_scheme(url), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn a_non_http_scheme_is_not_requestable() {
+        let mut wrong = Vec::new();
+        for href in [
+            "android-app://com.example/x",
+            "ms-windows-store://pdp",
+            "web+app:x",
+            "ftp://127.0.0.1/x",
+            "x-example://open?id=1",
+            "sms:?body=x",
+            "tel:+15551234567",
+            "MAILTO:a@example.com",
+            "localhost:8080/x",
+            "http:x",
+        ] {
+            if is_href_for_requestable_resource(href) {
+                wrong.push(href);
+            }
+        }
+        // A scheme starts with a letter: `1:x` is a relative path, as the others are
+        for href in [
+            "http://example.com/x",
+            "HTTPS://EXAMPLE.COM/x",
+            "Http://example.com/x",
+            "//cdn.example.com/x",
+            "/a:b",
+            "./a:b",
+            "a/b:c",
+            "?q=a:b",
+            "page.html?x=a:b",
+            "1:x",
+        ] {
+            if !is_href_for_requestable_resource(href) {
+                wrong.push(href);
+            }
+        }
+        assert_eq!(wrong, Vec::<&str>::new());
     }
 
     // -- get_absolute_url_by_base_url --

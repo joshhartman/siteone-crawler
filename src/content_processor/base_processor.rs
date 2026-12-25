@@ -245,12 +245,8 @@ pub fn convert_url_to_relative(
         return target_url.to_string();
     }
 
-    // If it's a data URI, anchor, or non-http scheme, return as-is
-    if target_url.starts_with("data:")
-        || target_url.starts_with("javascript:")
-        || target_url.starts_with("mailto:")
-        || target_url.starts_with("tel:")
-    {
+    // A data URI or any other non-http scheme (mailto:, tel:, android-app://, ...) stays as it is
+    if utils::has_non_http_scheme(target_url) {
         return target_url.to_string();
     }
 
@@ -485,6 +481,27 @@ mod tests {
         let base = ParsedUrl::parse("https://example.com/", None);
         let result = convert_url_to_relative(&base, "mailto:test@example.com", None, &config(true, false));
         assert_eq!(result, "mailto:test@example.com");
+    }
+
+    #[test]
+    fn a_non_http_scheme_is_never_converted() {
+        let base = ParsedUrl::parse("https://example.com/blog/", None);
+        let mut wrong = Vec::new();
+        for preserve_urls in [false, true] {
+            for url in [
+                "android-app://com.example/x",
+                "web+app:x",
+                "ftp://127.0.0.1/x",
+                "DATA:text/plain,x",
+                "http:x",
+            ] {
+                let converted = convert_url_to_relative(&base, url, None, &config(preserve_urls, false));
+                if converted != url {
+                    wrong.push(format!("{url} -> {converted} (preserve_urls: {preserve_urls})"));
+                }
+            }
+        }
+        assert_eq!(wrong, Vec::<String>::new());
     }
 
     // --- no_url_rewriting tests ---

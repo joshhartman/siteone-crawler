@@ -4007,6 +4007,46 @@ fn preserve_url_structure_with_original_urls_serves_every_link() {
     assert_eq!(unserved, Vec::<String>::new());
 }
 
+/// The offline export reads a link as a browser does: one with a non-http scheme is not a file
+/// of the site and stays as written.
+#[test]
+fn offline_export_reads_a_link_as_a_browser_does() {
+    let tmp = TempDir::new("offline-link-forms");
+    let server = RecordingServer::start(vec![Route {
+        path: "/",
+        headers: vec![("Content-Type", "text/html; charset=utf-8".to_string())],
+        body: br#"<html><head><title>Home</title></head><body><h1 id="top">Home</h1>
+<a href="android-app://com.example/x">app</a>
+<a href="ftp://127.0.0.1/x">ftp</a>
+</body></html>"#
+            .to_vec(),
+    }]);
+    let export = tmp.path.join("export");
+
+    let output = run_crawler(&[
+        NO_CONFIG_FILE,
+        &format!("--url={}", server.url()),
+        LOCAL_ANALYZERS,
+        "--http-cache-dir=",
+        &format!("--offline-export-dir={}", export.display()),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let index = std::fs::read_to_string(export.join("index.html")).expect("index.html");
+    for expected in [
+        r#"<a href="android-app://com.example/x">"#,
+        r#"<a href="ftp://127.0.0.1/x">"#,
+    ] {
+        assert!(index.contains(expected), "missing {expected} in {index}");
+    }
+    assert_eq!(dangling_references(&export), Vec::<String>::new());
+}
+
 /// A 1×1 PNG: binary, not valid UTF-8.
 const PNG_1X1: [u8; 68] = [
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00,
@@ -9566,6 +9606,51 @@ fn links_with_a_mistyped_http_scheme_are_reported_and_never_requested() {
             "{target}: {links:#?}"
         );
     }
+}
+
+/// A scheme starts with a letter, so `1:x` is a relative path: a browser requests it, and so does
+/// the crawler. `web+app:x` is a scheme and is never requested.
+#[test]
+fn a_relative_path_with_a_colon_after_a_digit_is_requested() {
+    let html = |body: &str| Route {
+        path: "",
+        headers: vec![("Content-Type", "text/html; charset=utf-8".to_string())],
+        body: format!("<html><head><title>Page</title></head><body>{body}</body></html>").into_bytes(),
+    };
+    let server = RecordingServer::start(vec![
+        Route {
+            path: "/",
+            ..html(r#"<a href="1:x">one</a> <a href="web+app:x">app</a>"#)
+        },
+        Route {
+            path: "/1:x",
+            ..html("one")
+        },
+    ]);
+    let output = run_crawler(&[
+        NO_CONFIG_FILE,
+        &format!("--url={}", server.url()),
+        LOCAL_ANALYZERS,
+        "--http-cache-dir=",
+        "--output-html-report=",
+        "--output-json-file=",
+        "--output-text-file=",
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let mut requested: Vec<String> = server
+        .requests()
+        .iter()
+        .filter_map(|head| head.split_whitespace().nth(1).map(str::to_string))
+        .filter(|path| path != "/robots.txt")
+        .collect();
+    requested.sort();
+    assert_eq!(requested, ["/", "/1:x"]);
 }
 
 /// Every `url()` of a stylesheet is a file the browser loads, whatever its extension: a missing

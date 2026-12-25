@@ -139,8 +139,6 @@ static RE_CLOSE_HEAD: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)<\s*/\s*head\s
 
 static RE_CLOSE_BODY: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)<\s*/\s*body\s*>").unwrap());
 
-static RE_NON_HTTP_SCHEME: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)^[a-z]+:[a-z0-9+]").unwrap());
-
 static RE_EXTERNAL_SCRIPT: Lazy<Regex> =
     Lazy::new(|| Regex::new(r#"(?is)<script[^>]*src=["']?(.*?)["']?[^>]*>.*?</script>"#).unwrap());
 
@@ -597,7 +595,7 @@ impl HtmlProcessor {
         let value = &*value_decoded;
 
         // Ignore empty value, data URI, anchor, or non-http scheme
-        if value.is_empty() || value.starts_with('#') || RE_NON_HTTP_SCHEME.is_match(value) {
+        if value.is_empty() || value.starts_with('#') || utils::has_non_http_scheme(value) {
             return None;
         }
 
@@ -1758,6 +1756,65 @@ mod tests {
         ] {
             assert!(html.contains(expected), "missing {expected} in {html}");
         }
+    }
+
+    #[test]
+    fn a_link_with_a_non_http_scheme_stays_as_written_offline() {
+        let processor = HtmlProcessor::new(make_config());
+        let mut wrong = Vec::new();
+        for page in ["https://example.com/", "https://example.com/blog/"] {
+            let page = ParsedUrl::parse(page, None);
+            for href in [
+                "android-app://com.example/x",
+                "ms-windows-store://pdp",
+                "web+app:x",
+                "ftp://127.0.0.1/x",
+                "x-example://open?id=1",
+                "sms:?body=x",
+                "tel:+15551234567",
+                "mailto:info@example.com",
+            ] {
+                let mut html = format!(r#"<html><head></head><body><a href="{href}">x</a></body></html>"#);
+                processor.apply_content_changes_for_offline_version(&mut html, ContentTypeId::Html, &page, false);
+                if !html.contains(&format!(r#"href="{href}""#)) {
+                    wrong.push(format!("{} {href} -> {html}", page.path));
+                }
+            }
+        }
+        assert_eq!(wrong, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_link_that_only_resembles_a_scheme_is_converted_offline_as_before() {
+        // Pins the offline form of values next to the scheme rule: `http:x` (no slash) is left as
+        // written, the others are an http URL or a relative path and are converted.
+        let processor = HtmlProcessor::new(make_config());
+        let mut converted = Vec::new();
+        for page in ["https://example.com/", "https://example.com/blog/"] {
+            let page = ParsedUrl::parse(page, None);
+            for href in ["http:x", "HTTPS://OTHER.EXAMPLE/x", "1:x", "/a:b", "a/b:c"] {
+                let mut html = format!(r#"<html><head></head><body><a href="{href}">x</a></body></html>"#);
+                processor.apply_content_changes_for_offline_version(&mut html, ContentTypeId::Html, &page, false);
+                let start = html.find("href=\"").expect("the link") + 6;
+                let end = start + html[start..].find('"').expect("the closing quote");
+                converted.push(html[start..end].to_string());
+            }
+        }
+        assert_eq!(
+            converted,
+            [
+                "http:x",
+                "HTTPS_//OTHER.EXAMPLE_/x.examp",
+                "1_x.html",
+                "a_b.html",
+                "a/b_c.html",
+                "http:x",
+                "../blog/HTTPS_//OTHER.EXAMPLE_/x.examp",
+                "../blog/1_x.html",
+                "../a_b.html",
+                "../blog/a/b_c.html",
+            ]
+        );
     }
 
     #[test]

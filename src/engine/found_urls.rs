@@ -4,17 +4,8 @@
 use std::collections::HashMap;
 
 use md5::{Digest, Md5};
-use once_cell::sync::Lazy;
-use regex::Regex;
 
 use super::found_url::{FoundUrl, UrlSource};
-
-/// Regex for detecting a URL with a scheme (RFC 3986: `ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )`
-/// followed by `:`), e.g. mailto:, javascript:, data:, tel:+1…, android-app://, web+app:
-static SCHEME_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^[a-zA-Z][a-zA-Z0-9+.\-]*:").unwrap());
-
-/// Regex for the http(s) schemes, in any letter case
-static HTTP_SCHEME_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)^https?:").unwrap());
 
 /// Collection of found URLs, deduplicated by MD5 hash of URL
 #[derive(Debug, Clone)]
@@ -107,7 +98,7 @@ fn is_url_valid_for_crawling(url: &str) -> bool {
     if url.starts_with('#') {
         return false;
     }
-    if SCHEME_RE.is_match(url) && !HTTP_SCHEME_RE.is_match(url) {
+    if crate::utils::has_non_http_scheme(url) {
         return false;
     }
     if url.to_lowercase().starts_with("file://") {
@@ -120,10 +111,10 @@ fn is_url_valid_for_crawling(url: &str) -> bool {
 /// (a character deleted, inserted or replaced, or two adjacent characters swapped), e.g. `htp:`,
 /// `htps:`, `httsp:`. A visitor who follows such a link gets an error.
 pub fn has_mistyped_http_scheme(url: &str) -> bool {
-    let Some(scheme) = SCHEME_RE.find(url.trim_ascii()) else {
+    let Some(scheme) = crate::utils::url_scheme(url.trim_ascii()) else {
         return false;
     };
-    let scheme = scheme.as_str().trim_end_matches(':').to_ascii_lowercase();
+    let scheme = scheme.to_ascii_lowercase();
     scheme != "http" && scheme != "https" && (is_one_edit_away(&scheme, "http") || is_one_edit_away(&scheme, "https"))
 }
 
@@ -190,6 +181,54 @@ mod tests {
         assert!(!is_url_valid_for_crawling("javascript:void(0)"));
         assert!(!is_url_valid_for_crawling("data:text/html,test"));
         assert!(!is_url_valid_for_crawling("file:///etc/passwd"));
+    }
+
+    #[test]
+    fn the_crawl_requests_http_urls_and_relative_paths_only() {
+        // The two filters of the crawl together: FoundUrls keeps the URL and the queue takes it.
+        let requested =
+            |url: &str| is_url_valid_for_crawling(url) && crate::utils::is_href_for_requestable_resource(url);
+        let mut wrong = Vec::new();
+        for url in [
+            "http://example.com/x",
+            "https://example.com/x",
+            "HTTPS://OTHER.EXAMPLE/x",
+            "Http://example.com/x",
+            "//cdn.example.com/x",
+            "/x",
+            "x.html",
+            "/a:b",
+            "./a:b",
+            "a/b:c",
+            "?q=a:b",
+            "page.html?x=a:b",
+            // No scheme (a scheme starts with a letter): the relative path a browser requests
+            "1:x",
+        ] {
+            if !requested(url) {
+                wrong.push(url);
+            }
+        }
+        for url in [
+            "http:x",
+            "https:x",
+            "HTTP:x",
+            "android-app://com.example/x",
+            "web+app:x",
+            "ftp://127.0.0.1/x",
+            "sms:?body=x",
+            "tel:+15551234567",
+            "MAILTO:a@example.com",
+            "localhost:8080/x",
+            "C:/x",
+            "file:///x",
+            "#top",
+        ] {
+            if requested(url) {
+                wrong.push(url);
+            }
+        }
+        assert_eq!(wrong, Vec::<&str>::new());
     }
 
     #[test]
