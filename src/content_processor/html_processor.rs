@@ -1175,6 +1175,13 @@ pub(crate) struct InlineCss {
 /// with a `type` other than `text/css`. Nor is anything inside a `<template>`, whose content is
 /// not part of the page, unless it is a declarative shadow root (`shadowrootmode`). Of the
 /// `style` attributes only those that can hold a `url()` are returned (`style_attribute_value`).
+///
+/// In a `<style>` inside inline `<svg>` or `<math>` the browser decodes character references,
+/// outside a CDATA section. This code does not, so such a `<style>` whose text holds an `&` and
+/// no CDATA section is not returned: it is read like script and other text, where `&amp;` and
+/// `&#38;` are `&`. Known limits: a `url()` without an image, font or CSS extension in it is not
+/// requested, and a `<style>` inside `<foreignObject>` counts as one in SVG here, although it is
+/// an HTML `<style>` for the browser.
 pub(crate) fn inline_css(html: &str) -> Vec<InlineCss> {
     let mut css = Vec::new();
     let mut position = 0;
@@ -1233,7 +1240,9 @@ pub(crate) fn inline_css(html: &str) -> Vec<InlineCss> {
                 .find(|at| starts_with_tag(&html[at + 2..], name))
                 .unwrap_or(html.len())
         };
-        if *name == "style" && templates == 0 && is_css_type(attributes) {
+        let text = &html[position..end];
+        let is_read_as_written = foreign == 0 || !text.contains('&') || text.contains("<![CDATA[");
+        if *name == "style" && templates == 0 && is_css_type(attributes) && is_read_as_written {
             css.push(InlineCss {
                 range: position..end,
                 is_attribute: false,
@@ -1940,6 +1949,29 @@ mod tests {
                 "d{background:url(/after-nested)}",
                 "e{background:url(/after-empty-svg)}",
                 "g{background:url(/last)}",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_style_in_inline_svg_or_mathml_written_with_a_reference_is_not_css_of_the_page() {
+        let html = concat!(
+            // The browser decodes the character references of such a <style>
+            "<svg><style>a{fill:url(/svg/amp.png?x=1&amp;y=2)}</style></svg>\r\n",
+            "<MATH><STYLE>b{background:url(/math/num.png?x=1&#38;y=2)}</STYLE></MATH>\r\n",
+            "<svg><svg><style>c{fill:url(/svg/nested?x=1&amp;y=2)}</style></svg></svg>\r\n",
+            // Without `&` it is CSS as written, and a CDATA section is literal text
+            "<svg><style>d{fill:url(/svg/plain)}</style>",
+            "<style><![CDATA[e{fill:url(/svg/cdata?x=1&amp;y=2)}]]></style></svg>\r\n",
+            // The text of an HTML <style> is never decoded
+            "<style>f{background:url(/html/amp?x=1&amp;y=2)}</style>",
+        );
+        assert_eq!(
+            inline_css_parts(html),
+            [
+                "d{fill:url(/svg/plain)}",
+                "<![CDATA[e{fill:url(/svg/cdata?x=1&amp;y=2)}]]>",
+                "f{background:url(/html/amp?x=1&amp;y=2)}",
             ]
         );
     }

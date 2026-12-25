@@ -672,6 +672,44 @@ mod tests {
     }
 
     #[test]
+    fn a_style_in_inline_svg_written_with_a_reference_is_read_like_script_and_other_text() {
+        // The browser decodes the character references of a <style> in inline SVG. Read as a
+        // capture, `&amp;` and `&#38;` are `&`, and only a known extension counts. A CDATA
+        // section, a <style> without `&` and an HTML <style> are CSS as written.
+        let processor = CssProcessor::new(make_config());
+        let html = "<svg><style>a{fill:url(/svg/amp.png?x=1&amp;y=2)} b{fill:url(/svg/num.png?x=1&#38;y=2)} \
+                    c{fill:url(/svg/noext?x=1&amp;y=2)} @import url(\"/svg/imp.css?family=A&amp;display=swap\");</style>\
+                    </svg><svg><style><![CDATA[d{fill:url(/svg/cdata.png?x=1&amp;y=2)} \
+                    e{fill:url(/svg/cdata-noext?x=1&amp;y=2)}]]></style><style>f{fill:url(/svg/plain-noext)}</style></svg>\
+                    <style>g{background:url(/html/amp.png?x=1&amp;y=2)} h{background:url(/html/noext?x=1&amp;y=2)}</style>";
+        let page = ParsedUrl::parse("https://example.com/", None);
+        assert_eq!(
+            sorted_urls(processor.find_urls_for_content_type(html, ContentTypeId::Html, &page)),
+            [
+                "/html/amp.png?x=1&amp;y=2",
+                "/html/noext?x=1&amp;y=2",
+                "/svg/amp.png?x=1&y=2",
+                "/svg/cdata-noext?x=1&amp;y=2",
+                "/svg/cdata.png?x=1&amp;y=2",
+                "/svg/imp.css?family=A&display=swap",
+                "/svg/num.png?x=1&y=2",
+                "/svg/plain-noext",
+            ]
+        );
+
+        // The offline export follows: in the first <style> only what the crawl requests there
+        // is rewritten (`&#` is no URL of other text for the export, as before)
+        assert_eq!(
+            offline(ContentTypeId::Html, "https://example.com/", html),
+            "<svg><style>a{fill:url(svg/amp.a4c591bad0.png)} b{fill:url(/svg/num.png?x=1&#38;y=2)} \
+             c{fill:url(/svg/noext?x=1&amp;y=2)} @import url(\"svg/imp.5f420c130a.css\");</style>\
+             </svg><svg><style><![CDATA[d{fill:url(svg/cdata.a4c591bad0.png)} \
+             e{fill:url(svg/cdata-noext.a4c591bad0.html)}]]></style><style>f{fill:url(svg/plain-noext.html)}</style></svg>\
+             <style>g{background:url(html/amp.a4c591bad0.png)} h{background:url(html/noext.a4c591bad0.html)}</style>"
+        );
+    }
+
+    #[test]
     fn a_style_attribute_is_read_from_its_decoded_value() {
         let processor = CssProcessor::new(make_config());
         // The HTML parser decodes the character references of the value once, then it is CSS
