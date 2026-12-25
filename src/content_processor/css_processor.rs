@@ -12,7 +12,7 @@ use crate::content_processor::base_processor::{
     ProcessorConfig, StoredUrlFn, convert_url_to_relative, is_relevant, is_stored_as_image,
 };
 use crate::content_processor::content_processor::ContentProcessor;
-use crate::content_processor::html_processor::{inline_css, inline_css_at, is_inline_css};
+use crate::content_processor::html_processor::{InlineCss, inline_css, is_inline_css};
 use crate::engine::found_url::{UrlSource, decode_attribute_value};
 use crate::engine::found_urls::FoundUrls;
 use crate::engine::parsed_url::ParsedUrl;
@@ -132,6 +132,33 @@ fn offset_as_written(after_reference: &[(usize, usize)], in_css: usize) -> usize
     pieces_before
         .checked_sub(1)
         .map_or(in_css, |i| after_reference[i].1 + (in_css - after_reference[i].0))
+}
+
+/// Where the URLs that the offline export rewrites stand in `text`, in order: those the crawl
+/// requests (`CssProcessor::add_css_urls`). In CSS (`is_css`: a stylesheet, the text of a
+/// `<style>` element or the decoded value of a `style` attribute) that is the URL of every
+/// `url()`, in other text (a whole HTML page, where the pattern also matches script and prose)
+/// only one with an image, font or CSS extension.
+fn offline_urls(text: &str, is_css: bool) -> Vec<Range<usize>> {
+    let mut urls = Vec::new();
+    for caps in RE_CSS_URL_OFFLINE.captures_iter(text) {
+        let Some(found) = caps.get(2) else { continue };
+        let found_url = found.as_str();
+
+        // If data URI, anchor, or non-requestable resource, skip
+        if !utils::is_href_for_requestable_resource(found_url) || found_url.starts_with('#') {
+            continue;
+        }
+
+        // Script and other text: `el.style.background = "url(/img/hero.jpg)"` is a file the
+        // crawl requests, `new URL(location.href)` is not
+        let has_known_extension =
+            RE_IS_IMAGE.is_match(found_url) || RE_IS_FONT.is_match(found_url) || RE_IS_CSS.is_match(found_url);
+        if is_css || has_known_extension {
+            urls.push(found.range());
+        }
+    }
+    urls
 }
 
 pub struct CssProcessor {
@@ -302,51 +329,76 @@ impl ContentProcessor for CssProcessor {
         url: &ParsedUrl,
         _remove_unwanted_code: bool,
     ) {
-        // In a page the rewrite follows what the crawl finds there (`find_urls_for_content_type`)
+        // In a page the rewrite follows what the crawl finds there (`find_urls_for_content_type`):
+        // the CSS of the page is read part by part, the rest of it as script and other text
         let is_page = content_type == ContentTypeId::Html;
-        let page_css = if is_page { inline_css(content) } else { Vec::new() };
+        let css = if is_page {
+            inline_css(content)
+        } else {
+            vec![InlineCss {
+                range: 0..content.len(),
+                is_attribute: false,
+            }]
+        };
 
-        *content = RE_CSS_URL_OFFLINE
-            .replace_all(content, |caps: &regex::Captures| {
-                let as_written = caps.get(0).map_or("", |m| m.as_str());
-                let found_url = caps.get(2).map_or("", |m| m.as_str());
+        let relative = |found_url: &str| {
+            // A target stored as an image has the file name of an `<img src>` target, also
+            // when its URL has no extension (`img/pattern.jpg`)
+            let attribute = is_stored_as_image(url, found_url, &self.config).then_some("src");
+            convert_url_to_relative(url, found_url, attribute, &self.config)
+        };
 
-                // If data URI, anchor, or non-requestable resource, skip
-                if !utils::is_href_for_requestable_resource(found_url) || found_url.starts_with('#') {
-                    return as_written.to_string();
-                }
-
-                if is_page {
-                    let is_rewritten = match inline_css_at(&page_css, caps.get(2).map_or(0, |m| m.start())) {
-                        // A style attribute with a `&` may hold character references, and then
-                        // its CSS is the decoded value: rewriting that means decoding the value
-                        // and encoding it again, which is not done, so it stays as written
-                        Some(css) if css.is_attribute => !content[css.range.clone()].contains('&'),
-                        // In a <style> element every `url()` is a file the browser loads
-                        Some(_) => true,
-                        // Script and other text: `el.style.background = "url(/img/hero.jpg)"` is
-                        // a file the crawl requests, `new URL(location.href)` is not
-                        None => {
-                            RE_IS_IMAGE.is_match(found_url)
-                                || RE_IS_FONT.is_match(found_url)
-                                || RE_IS_CSS.is_match(found_url)
-                        }
-                    };
-                    if !is_rewritten {
-                        return as_written.to_string();
+        // Only the URL is replaced: the `url(` as written, the quotes and the whitespace stay
+        let mut urls: Vec<(Range<usize>, String)> = Vec::new();
+        for part in &css {
+            let written = &content[part.range.clone()];
+            // An attribute value is CSS once its character references are decoded
+            let decoded = (part.is_attribute && written.contains('&')).then(|| decode_style_attribute(written));
+            let css_text = decoded.as_ref().map_or(written, |(css_text, _)| css_text.as_str());
+            for mut found in offline_urls(css_text, true) {
+                let found_url = &css_text[found.clone()];
+                let mut relative_url = relative(found_url);
+                if let Some((_, after_reference)) = &decoded {
+                    // The URL is replaced where it is written, escaped for an attribute value,
+                    // and one that the conversion leaves as it is stays as it is written
+                    if relative_url == found_url {
+                        continue;
                     }
+                    relative_url = relative_url
+                        .replace('&', "&amp;")
+                        .replace('"', "&quot;")
+                        .replace('\'', "&#39;");
+                    let as_written = |in_css| offset_as_written(after_reference, in_css);
+                    found = as_written(found.start)..as_written(found.end);
                 }
+                let in_page = part.range.start + found.start..part.range.start + found.end;
+                urls.push((in_page, relative_url));
+            }
+        }
+        if is_page {
+            for found in offline_urls(content, false) {
+                if !is_inline_css(&css, found.start) {
+                    let relative_url = relative(&content[found.clone()]);
+                    urls.push((found, relative_url));
+                }
+            }
+            urls.sort_by_key(|(found, _)| found.start);
+        }
 
-                // A target stored as an image has the file name of an `<img src>` target, also
-                // when its URL has no extension (`img/pattern.jpg`)
-                let attribute = is_stored_as_image(url, found_url, &self.config).then_some("src");
-                // Only the URL is replaced: the `url(` as written, the quotes and the whitespace stay
-                let relative_url = convert_url_to_relative(url, found_url, attribute, &self.config);
-                format!("{}{}{}", &caps[1], relative_url, &caps[3])
-            })
-            .to_string();
+        let mut rewritten = String::with_capacity(content.len());
+        let mut copied = 0;
+        for (found, relative_url) in urls {
+            // A `url(` of other text that is closed only inside CSS has taken that CSS with it
+            if found.start < copied {
+                continue;
+            }
+            rewritten.push_str(&content[copied..found.start]);
+            rewritten.push_str(&relative_url);
+            copied = found.end;
+        }
+        rewritten.push_str(&content[copied..]);
 
-        *content = self.remove_unwanted_code_from_css(content);
+        *content = self.remove_unwanted_code_from_css(&rewritten);
     }
 
     fn set_stored_url(&mut self, stored_url: StoredUrlFn) {
@@ -799,8 +851,12 @@ mod tests {
     }
 
     fn offline(content_type: ContentTypeId, url: &str, content: &str) -> String {
+        offline_with(make_config(), content_type, url, content)
+    }
+
+    fn offline_with(config: ProcessorConfig, content_type: ContentTypeId, url: &str, content: &str) -> String {
         let mut content = content.to_string();
-        CssProcessor::new(make_config()).apply_content_changes_for_offline_version(
+        CssProcessor::new(config).apply_content_changes_for_offline_version(
             &mut content,
             content_type,
             &ParsedUrl::parse(url, None),
@@ -883,16 +939,127 @@ mod tests {
     }
 
     #[test]
-    fn a_style_attribute_with_a_character_reference_is_left_as_written_offline() {
-        // Its CSS is the decoded value: rewriting it means decoding and encoding it again, which
-        // is not done yet. The `&` of another attribute does not count.
-        let as_written = "<div style=\"background:url(/img/a.png?x=1&amp;y=2)\"></div>\
-                          <div style=\"font-family:&quot;A&quot;;background:url(/img/b.png)\"></div>\
-                          <div style=\"background:url(&quot;/img/c.png&quot;)\"></div>";
-        let html = format!("{as_written}<div style=\"background:url(/img/d.png)\" title=\"a &amp; b\"></div>");
+    fn a_style_attribute_with_a_character_reference_is_rewritten_from_its_decoded_value() {
+        // Its CSS is the decoded value, which the crawl reads: `&amp;` in a query is `&`, and
+        // `&quot;` around a URL is a quote. The `&` of another attribute does not count.
+        let html = concat!(
+            "<div style=\"background:url(/img/a.png?x=1&amp;y=2)\"></div>",
+            "<div style=\"font-family:&quot;A&quot;;background:url(/img/b.png)\"></div>",
+            "<div style=\"background:url(/img/a.png?v=1&w=2)\"></div>",
+            "<div style=\"background:url(&quot;/img/c.png&quot;)\"></div>",
+            "<div style=\"background:url(/img/d.png)\" title=\"a &amp; b\"></div>",
+        );
         assert_eq!(
-            offline(ContentTypeId::Html, "https://example.com/dir/page.html", &html),
-            format!("{as_written}<div style=\"background:url(../img/d.png)\" title=\"a &amp; b\"></div>")
+            offline(ContentTypeId::Html, "https://example.com/dir/page.html", html),
+            concat!(
+                "<div style=\"background:url(../img/a.a4c591bad0.png)\"></div>",
+                "<div style=\"font-family:&quot;A&quot;;background:url(../img/b.png)\"></div>",
+                "<div style=\"background:url(../img/a.46aea8b330.png)\"></div>",
+                "<div style=\"background:url(&quot;../img/c.png&quot;)\"></div>",
+                "<div style=\"background:url(../img/d.png)\" title=\"a &amp; b\"></div>",
+            )
+        );
+    }
+
+    #[test]
+    fn the_url_of_a_decoded_style_attribute_is_replaced_where_it_is_written() {
+        let page = "https://example.com/dir/page.html";
+        for (written, exported) in [
+            // A reference before the URL, also after non-ASCII text
+            (
+                "content:&quot;x&quot;;background:url(/img/a.png)",
+                "content:&quot;x&quot;;background:url(../img/a.png)",
+            ),
+            (
+                "font-family:&quot;\u{e9}&nbsp;&quot;;background:url(/img/a.png)",
+                "font-family:&quot;\u{e9}&nbsp;&quot;;background:url(../img/a.png)",
+            ),
+            // A reference inside the URL, and a URL after one that changed its length
+            (
+                "background:url(/img/caf&eacute;.png),url(/img/a.png?x=1&amp;y=2),url(/img/b.png)",
+                "background:url(../img/caf\u{e9}.png),url(../img/a.a4c591bad0.png),url(../img/b.png)",
+            ),
+            // The URL starts with a reference
+            ("background:url(&#47;img/d.png)", "background:url(../img/d.png)"),
+            (
+                "background:url(&#39;&#47;img/d.png')",
+                "background:url(&#39;../img/d.png')",
+            ),
+            // A reference follows the URL directly: `)`, a space, a quote
+            (
+                "background:url(/img/a.png&#41;;color:red",
+                "background:url(../img/a.png&#41;;color:red",
+            ),
+            ("background:url(/img/a.png&#32;)", "background:url(../img/a.png&#32;)"),
+            (
+                "background:url( &quot;/img/a.png&quot; )",
+                "background:url( &quot;../img/a.png&quot; )",
+            ),
+            // CR LF in the value
+            (
+                "content:&quot;x&quot;;\r\n background:url(/img/a.png);\r\n color:red",
+                "content:&quot;x&quot;;\r\n background:url(../img/a.png);\r\n color:red",
+            ),
+            // Not files to load, and a reference that is no reference
+            (
+                "fill:url(#a&amp;b);background:url(data:image/png;base64,AA&amp;AA)",
+                "fill:url(#a&amp;b);background:url(data:image/png;base64,AA&amp;AA)",
+            ),
+            (
+                "content:&quot;&unknown;&quot;;background:url(/img/a.png)",
+                "content:&quot;&unknown;&quot;;background:url(../img/a.png)",
+            ),
+        ] {
+            assert_eq!(
+                offline(
+                    ContentTypeId::Html,
+                    page,
+                    &format!("<p>\u{e9}</p><div style=\"{written}\"></div>")
+                ),
+                format!("<p>\u{e9}</p><div style=\"{exported}\"></div>"),
+                "{written:?}"
+            );
+        }
+        // A single-quoted attribute with double-quoted URLs
+        assert_eq!(
+            offline(
+                ContentTypeId::Html,
+                page,
+                "<div style='background:url( \"/img/a.png?x=1&amp;y=2\" ),url(\"/img/b.png\")'></div>"
+            ),
+            "<div style='background:url( \"../img/a.a4c591bad0.png\" ),url(\"../img/b.png\")'></div>"
+        );
+    }
+
+    #[test]
+    fn a_url_put_into_a_decoded_style_attribute_is_escaped_for_it() {
+        let page = "https://example.com/dir/page.html";
+        let preserve_urls = || {
+            let mut config = make_config();
+            config.offline_export_preserve_urls = true;
+            config
+        };
+        // The root-relative URL keeps its query, and the value stays an attribute value
+        assert_eq!(
+            offline_with(
+                preserve_urls(),
+                ContentTypeId::Html,
+                page,
+                "<div style=\"background:url(../img/a.png?x=1&amp;y=2),url(../img/b(&quot;c&#39;).png)\"></div>"
+            ),
+            "<div style=\"background:url(/img/a.png?x=1&amp;y=2),url(/img/b(&quot;c&#39;).png)\"></div>"
+        );
+        // A URL that the conversion leaves as it is stays as it is written
+        let as_written = "<div style=\"background:url(/img/a.png?v=1&w=2),url(/img/a.png?x=1&amp;y=2)\"></div>";
+        assert_eq!(
+            offline_with(preserve_urls(), ContentTypeId::Html, page, as_written),
+            as_written
+        );
+        let mut no_url_rewriting = make_config();
+        no_url_rewriting.offline_export_no_url_rewriting = true;
+        assert_eq!(
+            offline_with(no_url_rewriting, ContentTypeId::Html, page, as_written),
+            as_written
         );
     }
 

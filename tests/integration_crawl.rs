@@ -4237,6 +4237,79 @@ fn a_stylesheet_links_an_extensionless_image_to_its_stored_file() {
     }
 }
 
+/// A style attribute written with a `&` (a character reference, or a bare `&` in a query) is
+/// rewritten for the offline export like any other. Its `url()` is read from the decoded value,
+/// as the crawl reads it, and only the URL is replaced in the value as written.
+#[test]
+fn a_style_attribute_written_with_an_ampersand_leads_to_the_exported_files() {
+    let tmp = TempDir::new("offline-style-attribute-ampersand");
+    let image = |path: &'static str| Route {
+        path,
+        headers: vec![("Content-Type", "image/png".to_string())],
+        body: PNG_1X1.to_vec(),
+    };
+    let server = RecordingServer::start(vec![
+        Route {
+            path: "/",
+            headers: vec![("Content-Type", "text/html; charset=utf-8".to_string())],
+            body: br#"<html><head><title>Home</title></head><body><h1>Home</h1>
+<div style="background:url(/img/a.png?x=1&amp;y=2)">1</div>
+<div style="font-family:&quot;A&quot;;background:url(/img/b.png)">2</div>
+<div style="background:url(/img/a.png?v=1&w=2)">3</div>
+<div style="background:url(&quot;/img/c.png&quot;)">4</div>
+</body></html>"#
+                .to_vec(),
+        },
+        image("/img/a.png"),
+        image("/img/b.png"),
+        image("/img/c.png"),
+    ]);
+    let export = tmp.path.join("export");
+
+    let output = run_crawler(&[
+        NO_CONFIG_FILE,
+        &format!("--url={}", server.url()),
+        LOCAL_ANALYZERS,
+        "--http-cache-dir=",
+        &format!("--offline-export-dir={}", export.display()),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let index = std::fs::read_to_string(export.join("index.html")).expect("index.html");
+    // The first three are the strings of the export before the rewrite followed the crawl; the
+    // fourth was requested and exported as the text `&quot;/img/c.png&quot;` then
+    for (exported, link) in [
+        (
+            r#"<div style="background:url(img/a.a4c591bad0.png)">1</div>"#,
+            "img/a.a4c591bad0.png",
+        ),
+        (
+            r#"<div style="font-family:&quot;A&quot;;background:url(img/b.png)">2</div>"#,
+            "img/b.png",
+        ),
+        (
+            r#"<div style="background:url(img/a.46aea8b330.png)">3</div>"#,
+            "img/a.46aea8b330.png",
+        ),
+        (
+            r#"<div style="background:url(&quot;img/c.png&quot;)">4</div>"#,
+            "img/c.png",
+        ),
+    ] {
+        assert!(index.contains(exported), "missing {exported} in {index}");
+        assert_eq!(
+            std::fs::read(export.join(link)).ok().as_deref(),
+            Some(&PNG_1X1[..]),
+            "{link} is stored"
+        );
+    }
+}
+
 /// A 1×1 PNG: binary, not valid UTF-8.
 const PNG_1X1: [u8; 68] = [
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00,
