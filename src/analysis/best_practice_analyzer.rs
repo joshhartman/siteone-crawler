@@ -1309,7 +1309,11 @@ fn find_max_depth(node_ref: ego_tree::NodeRef<scraper::Node>, depth: usize) -> u
     max
 }
 
-/// Parse phone numbers from HTML. Returns numbers found outside tel: links if only_non_clickable is true.
+/// The phone numbers of a page: those in the text the visitor sees and those of its `tel:` links.
+/// Digits in any other attribute value (the path of a link, an id, a title) are not a phone
+/// number, and neither is a number inside a URL or path shown as text (#117). With
+/// `only_non_clickable`, only the numbers that no `tel:` link of the page has as its number or
+/// in its text.
 fn parse_phone_numbers_from_html(html: &str, only_non_clickable: bool) -> Vec<String> {
     use once_cell::sync::Lazy;
     // Formats with country codes and spaces, e.g.: +420 123 456 789 or +1234 1234567890
@@ -1320,18 +1324,57 @@ fn parse_phone_numbers_from_html(html: &str, only_non_clickable: bool) -> Vec<St
     static RE_PHONE_US: Lazy<Regex> = Lazy::new(|| Regex::new(r"\(\d{1,5}\)\s?\d{3,4}-\d{4}").unwrap());
     // Regular format with dashes, e.g.: 123-456-7890
     static RE_PHONE_DASH: Lazy<Regex> = Lazy::new(|| Regex::new(r"\d{1,5}-\d{3,4}-\d{4}").unwrap());
-
-    let mut phones: Vec<String> = Vec::new();
-
-    // Strip JavaScript and CSS content first (phone numbers are not visible in these)
-    let html_clean = strip_js_and_css(html);
-
-    // Replace &nbsp; with space
-    let html_clean = html_clean.replace("&nbsp;", " ");
+    static TEL_LINKS: Lazy<Selector> = Lazy::new(|| Selector::parse("a[href]").unwrap());
+    // Stands between two pieces of text of the page, so that no number is read across them
+    const TEXT_BREAK: char = '\u{1}';
 
     let phone_regexes: [&Regex; 4] = [&RE_PHONE_COUNTRY, &RE_PHONE_NO_SPACE, &RE_PHONE_US, &RE_PHONE_DASH];
+
+    // Most pages hold nothing that looks like a phone number: they are not parsed
+    let html_clean = strip_js_and_css(html);
+    if !phone_regexes.iter().any(|re| re.is_match(&html_clean)) {
+        return Vec::new();
+    }
+
+    let document = Html::parse_document(html);
+    let mut text = String::new();
+    for node in document.root_element().descendants() {
+        let Some(piece) = node.value().as_text() else { continue };
+        let is_shown = !node.ancestors().any(|ancestor| {
+            (ancestor.value().as_element()).is_some_and(|element| matches!(element.name(), "script" | "style"))
+        });
+        if is_shown {
+            text.push_str(&piece.replace('\u{a0}', " "));
+            text.push(TEXT_BREAK);
+        }
+    }
+    let mut tel_numbers: Vec<String> = Vec::new();
+    let mut tel_texts: Vec<String> = Vec::new();
+    for link in document.select(&TEL_LINKS) {
+        let href = link.value().attr("href").unwrap_or_default().trim();
+        if href.get(..4).is_some_and(|scheme| scheme.eq_ignore_ascii_case("tel:")) {
+            tel_numbers.push(href[4..].trim().to_string());
+            tel_texts.push(link.text().collect::<String>().replace('\u{a0}', " "));
+        }
+    }
+
+    let mut phones: Vec<String> = Vec::new();
+    let is_text_end = |c: char| c.is_whitespace() || c == TEXT_BREAK;
     for re in &phone_regexes {
-        for m in re.find_iter(&html_clean) {
+        for m in re.find_iter(&text) {
+            // The word the match stands in: one with a slash is a URL or a path shown as text
+            let before = &text[..m.start()];
+            let word_start = before.len() - before.chars().rev().take_while(|c| !is_text_end(*c)).count();
+            let word_end = text[m.end()..].find(is_text_end).map_or(text.len(), |at| m.end() + at);
+            if text[word_start..word_end].contains('/') {
+                continue;
+            }
+            let phone = m.as_str().trim().to_string();
+            if !phones.contains(&phone) {
+                phones.push(phone);
+            }
+        }
+        for m in tel_numbers.iter().flat_map(|number| re.find_iter(number)) {
             let phone = m.as_str().trim().to_string();
             if !phones.contains(&phone) {
                 phones.push(phone);
@@ -1344,23 +1387,17 @@ fn parse_phone_numbers_from_html(html: &str, only_non_clickable: bool) -> Vec<St
 
     if only_non_clickable {
         phones.retain(|phone| {
-            let escaped = regex::escape(phone);
-
-            // Check pattern 1: <a href="tel:PHONE">...</a>
-            let tel_pattern1 = format!(r#"<a[^>]*href=["']tel:{}["'][^>]*>.*?</a>"#, escaped);
-            let in_tel1 = Regex::new(&tel_pattern1).map(|re| re.is_match(html)).unwrap_or(false);
-
-            // Check pattern 2: <a href="tel:...">...PHONE...</a>
-            let tel_pattern2 = format!(r#"(?is)<a[^>]*href=["']tel:[^"'>]+["'][^>]*>.*?{}.*?</a>"#, escaped);
-            let in_tel2 = Regex::new(&tel_pattern2).map(|re| re.is_match(html)).unwrap_or(false);
+            // <a href="tel:PHONE">...</a> or <a href="tel:...">...PHONE...</a>
+            let is_tel_number = tel_numbers.iter().any(|number| number == phone);
+            let in_tel_text = tel_texts.iter().any(|tel_text| tel_text.contains(phone.as_str()));
 
             // Check unwanted pattern: phone number is part of a larger alphanumeric string
-            let unwanted_pattern = format!(r"(?i)[0-9a-z._-]{}[0-9a-z._-]", escaped);
+            let unwanted_pattern = format!(r"(?i)[0-9a-z._-]{}[0-9a-z._-]", regex::escape(phone));
             let is_unwanted = Regex::new(&unwanted_pattern)
-                .map(|re| re.is_match(html))
+                .map(|re| re.is_match(&text))
                 .unwrap_or(false);
 
-            !in_tel1 && !in_tel2 && !is_unwanted
+            !is_tel_number && !in_tel_text && !is_unwanted
         });
     }
 
@@ -1385,6 +1422,86 @@ fn strip_js_and_css(html: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn phones(html: &str) -> (Vec<String>, Vec<String>) {
+        let page = format!("<html><head><title>t</title></head><body>{html}</body></html>");
+        (
+            parse_phone_numbers_from_html(&page, false),
+            parse_phone_numbers_from_html(&page, true),
+        )
+    }
+
+    #[test]
+    fn digits_in_an_attribute_value_are_not_a_phone_number() {
+        // #117: the path of a link, an id or a title is not a number the visitor sees
+        for html in [
+            r#"<a href="https://www.example.com/blog/dmarcbis-rfc-9989-9990-9991">DMARCbis</a>"#,
+            r#"<a href='/docs/rfc-9989-9990-9991'>RFCs</a>"#,
+            r#"<div id="item-555-123-4567" data-sku="1-800-555-0199" title="call 555-123-4567">x</div>"#,
+            r#"<img src="/img/photo-2024-1234-5678.jpg" alt="photo">"#,
+        ] {
+            assert_eq!(phones(html), (vec![], vec![]), "{html}");
+        }
+    }
+
+    #[test]
+    fn a_url_shown_as_text_is_not_a_phone_number() {
+        for html in [
+            "<p>See https://example.com/blog/rfc-9989-9990-9991 for details.</p>",
+            r#"<a href="/x">https://example.com/blog/rfc-9989-9990-9991</a>"#,
+            "<p>The file is at /downloads/build-2024-1234-5678 on the server.</p>",
+        ] {
+            assert_eq!(phones(html), (vec![], vec![]), "{html}");
+        }
+    }
+
+    #[test]
+    fn a_number_the_visitor_sees_is_a_phone_number() {
+        let found = |numbers: &[&str]| numbers.iter().map(|n| n.to_string()).collect::<Vec<String>>();
+        // In text, also at the end of a sentence and next to a link whose URL holds digits
+        assert_eq!(
+            phones("<p>Call us at 123-456-7890.</p>"),
+            (found(&["123-456-7890"]), found(&["123-456-7890"]))
+        );
+        assert_eq!(
+            phones(r#"<p>Fax (555) 123-4567 or see <a href="/rfc-9989-9990-9991">the RFCs</a></p>"#),
+            (found(&["(555) 123-4567"]), found(&["(555) 123-4567"]))
+        );
+        assert_eq!(
+            phones("<p>Phone:&nbsp;+420&nbsp;123&nbsp;456&nbsp;789</p>"),
+            (found(&["+420 123 456 789"]), found(&["+420 123 456 789"]))
+        );
+        // After a wide space and a word that is not ASCII
+        assert_eq!(
+            phones("<p>T\u{e9}l\u{e9}phone\u{2003}123-456-7890</p>"),
+            (found(&["123-456-7890"]), found(&["123-456-7890"]))
+        );
+    }
+
+    #[test]
+    fn a_number_behind_a_tel_link_is_clickable() {
+        let found = |numbers: &[&str]| numbers.iter().map(|n| n.to_string()).collect::<Vec<String>>();
+        // The number of the link itself, behind any text
+        assert_eq!(
+            phones(r#"<a href="tel:+420123456789">Call us</a>"#),
+            (found(&["+420123456789"]), vec![])
+        );
+        // The number as the text of the link
+        assert_eq!(
+            phones(r#"<a href="tel:1234567890">123-456-7890</a>"#),
+            (found(&["123-456-7890"]), vec![])
+        );
+        // A number that is a tel link in one place counts as clickable where it is only text
+        assert_eq!(
+            phones(r#"<a href="tel:123-456-7890">Call</a> <footer>Phone 123-456-7890</footer>"#),
+            (found(&["123-456-7890"]), vec![])
+        );
+        // The text of a tel link ends with the link: a number after it is not part of it
+        assert_eq!(
+            phones(r#"<a href="tel:111-222-3333">111-222-3333</a> <p>Fax 444-555-6666 <a href="/x">x</a></p>"#),
+            (found(&["111-222-3333", "444-555-6666"]), found(&["444-555-6666"]))
+        );
+    }
 
     #[test]
     fn brotli_encoding_is_matched_case_insensitively() {
