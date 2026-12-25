@@ -243,7 +243,8 @@ crawler as it is. Each entry says what the GUI does instead today.
     - A URL written with a backslash (`\/host/x`, `/\host/x`, `url(\/img\/x.jpg)` in inline JSON)
       passes the allowed-host check as a path and is then resolved to another host: the request
       leaves the site without any `--allowed-domain-*` option. The check should read the
-      resolved URL.
+      resolved URL. Since 19 this also holds for a backslash written as `&#92;` in a `style`
+      attribute (`url(/&#92;host/x.png)`).
     - `srcset` candidates after a bare comma or a comma and a line break are neither crawled
       nor rewritten.
     - A URL attribute is cut at the first quote of the other kind: `href="/o'c.css"` is
@@ -274,6 +275,10 @@ crawler as it is. Each entry says what the GUI does instead today.
       after an unclosed `<svg>`, `<foreignObject>`/`<desc>`/`<title>` content counts as foreign,
       a `<script>` inside `<svg>` is read as raw text; `<noscript>` is read as markup;
       `shadowrootmode` counts with any value.
+    - A `<style>` inside `<svg>`/`<math>` is not decoded as the browser decodes it: with `&` it
+      is read like script text (its comments and strings do not hide a `url()` then), with a
+      CDATA section it is read as written, also a reference outside the section.
+    - A NUL byte in a URL of a `style` attribute is requested as `%00`; a browser reads U+FFFD.
     - The kind of an extensionless `url()` for `--disable-*`: an `@import` or `@font-face`
       target without an extension counts as an image.
     - A quoted `url()` that holds a parenthesis or the other quote is not found; CSS escapes in
@@ -289,7 +294,9 @@ crawler as it is. Each entry says what the GUI does instead today.
       not rewritten; a `%27` in a `url()` is written back as a bare apostrophe; a CSS `url()`
       that holds `&#` is stored but not linked.
     - A script call named `url(…)` whose argument names a stored file is rewritten like a CSS
-      `url()` (`go(url(items))` can become a syntax error).
+      `url()` (`go(url(items))` can become a syntax error). A `url()` in script or a data
+      attribute is looked up with `&amp;` read as `&` only: when the stored file is the one with
+      the literal `&amp;` in its URL, it is not linked.
     - `<a href>` to an extensionless image is exported as `.html` while the file is stored as
       `.jpg`; an extensionless SVG is stored as `.jpg`; a redirect to an extensionless image with
       `--force-relative-urls`; an absolute own-origin `url()` on a non-default port misses the
