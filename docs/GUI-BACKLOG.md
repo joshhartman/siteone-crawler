@@ -236,15 +236,16 @@ crawler as it is. Each entry says what the GUI does instead today.
 ## Found in review
 
 20. **Defects found by the reviews of 7–19** (reproduced on local pages, most of them against
-    Chromium; none fixed, and all but those under *Reading the CSS of a page* are older than
+    Chromium; none fixed unless marked *Done*, and all but those under *Reading the CSS of a page* are older than
     that work).
 
     *Requests that leave the site or are never made:*
-    - A URL written with a backslash (`\/host/x`, `/\host/x`, `url(\/img\/x.jpg)` in inline JSON)
-      passes the allowed-host check as a path and is then resolved to another host: the request
-      leaves the site without any `--allowed-domain-*` option. The check should read the
-      resolved URL. Since 19 this also holds for a backslash written as `&#92;` in a `style`
-      attribute (`url(/&#92;host/x.png)`).
+    - *Done:* a URL written with a backslash (`\/host/x`, `/\host/x`, `url(\/img\/x.jpg)` in
+      inline JSON, `url(/&#92;host/x.png)` in a `style` attribute) passed the allowed-host check
+      as a path and was then requested from the other host. It is now judged as the URL it
+      resolves to: skipped as "Not allowed host" unless an `--allowed-domain-*` option allows
+      the host. *Left:* in CSS a backslash is an escape, so a browser requests `url(\/host/x)`
+      from the site itself (`/host/x`); the crawler does not decode CSS escapes and skips it.
     - `srcset` candidates after a bare comma or a comma and a line break are neither crawled
       nor rewritten.
     - A URL attribute is cut at the first quote of the other kind: `href="/o'c.css"` is
