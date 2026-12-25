@@ -78,7 +78,7 @@ gui/
     model/
       schema.rs            # OptionSchema built from get_options() + GUI annotations
       config.rs            # CrawlConfig, argv building, import/export, validation
-      presets.rs           # presets from the wizard's src/wizard/presets.rs (compiled in by path)
+      presets.rs           # presets of the wizard (siteone_crawler::wizard::presets)
       events.rs            # serde types of the NDJSON protocol
       run_state.rs         # RunState: pure reducer over events + console
       results.rs           # result JSON: scores, stats, findings, tables
@@ -133,9 +133,8 @@ crawler already enables (checked with `cargo tree -e features`: the workspace's 
 same with and without them); on Windows `windows-sys` (Job Object, `ShellExecuteW`); dev:
 `egui_kittest` (wgpu + snapshot), `tempfile`.
 
-The wizard's preset module is private in the crawler (`mod presets;`, nothing re-exported), so
-`model/presets.rs` compiles the same source file, `src/wizard/presets.rs`, with `#[path]`: the
-preset table stays single-sourced without a change to the crawler.
+The wizard's presets come from the crawler library (`siteone_crawler::wizard::presets`), so the
+preset table is single-sourced.
 
 ---
 
@@ -665,13 +664,12 @@ instead of 0.9 MB, `docs/JSON-OUTPUT.md` §5.29). A retry child never gets it (�
 
 ### 5.3 Presets (`model/presets.rs`)
 
-The eleven presets of the CLI wizard (`PRESETS` of `src/wizard/presets.rs`, compiled into the GUI
-by path, §3: Quick Audit, SEO Analysis, Performance Test, Security Check, Offline Clone, Markdown
-Export, Stress Test, Single Page, Large Site Crawl, Sitemap Generator, Custom), converted to
-override sets via the wizard's own `build_argv()`. Setup shows ten of them as cards; *Custom* (no
-overrides) has no card. Applying a preset replaces the non-AI
-overrides (after confirmation when the current configuration has unsaved changes) and keeps the
-URL and the AI connection.
+The eleven presets of the CLI wizard (`PRESETS` of `siteone_crawler::wizard::presets`, §3: Quick
+Audit, SEO Analysis, Performance Test, Security Check, Offline Clone, Markdown Export, Stress Test,
+Single Page, Large Site Crawl, Sitemap Generator, Custom), converted to override sets via the
+wizard's own `build_argv()`. Setup shows ten of them as cards; *Custom* (no overrides) has no
+card. Applying a preset replaces the non-AI overrides (after confirmation when the current
+configuration has unsaved changes) and keeps the URL and the AI connection.
 
 ### 5.4 Live state (`model/events.rs`, `model/run_state.rs`)
 

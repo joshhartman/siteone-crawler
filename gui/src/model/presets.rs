@@ -4,43 +4,13 @@
 //! [`import_args`], so a preset means exactly what it means in the CLI. The wizard's path
 //! placeholders `{domain}` and `{date}` become the CLI's `%domain%` and `%date%`, which the crawler
 //! fills in at run time — so a preset does not depend on the URL typed later.
-//!
-//! The crawler keeps that module private (`mod presets;` in `src/wizard/mod.rs`, nothing
-//! re-exported), so the GUI compiles the same source file itself: the preset table stays
-//! single-sourced. Making it `pub` in the crawler would let this include become a plain `use`.
 
 use std::collections::BTreeMap;
 
+use siteone_crawler::wizard::presets::{PRESETS, WizardState};
+
 use super::config::{CrawlConfig, Value, import_args};
 use super::schema::{OptionName, OptionSchema};
-
-/// The crawler's `src/wizard/presets.rs`, compiled into the GUI. Parts the GUI does not use
-/// (`content_summary`, `resolve_export_path`, …) are allowed to be unused.
-#[path = "../../../src/wizard/presets.rs"]
-#[allow(dead_code)]
-mod wizard_presets;
-
-use wizard_presets::{PRESETS, WizardState};
-
-/// The tests of the included file call the wizard's `resolve_export_paths` as
-/// `super::super::resolve_export_paths`; this is that function (`src/wizard/mod.rs`).
-#[cfg(test)]
-fn resolve_export_paths(state: &mut WizardState) {
-    let url = state.url.clone();
-    for path in [
-        &mut state.offline_export_dir,
-        &mut state.markdown_export_dir,
-        &mut state.sitemap_xml_file,
-        &mut state.sitemap_txt_file,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if path.contains("{domain}") || path.contains("{date}") {
-            *path = wizard_presets::resolve_export_path(path, &url);
-        }
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preset {
