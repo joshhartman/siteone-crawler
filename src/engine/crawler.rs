@@ -2044,7 +2044,7 @@ impl Crawler {
             match options.device {
                 DeviceType::Desktop => format!(
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{}.0.0.0 Safari/537.36",
-                    chrono::Utc::now().format("%y")
+                    version::CHROME_MAJOR
                 ),
                 DeviceType::Mobile => "Mozilla/5.0 (iPhone; CPU iPhone OS 15_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.0 Mobile/15A5370a Safari/604.1".to_string(),
                 DeviceType::Tablet => "Mozilla/5.0 (Linux; Android 11; SAMSUNG SM-T875) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/14.0 Chrome/87.0.4280.141 Safari/537.36".to_string(),
@@ -2367,6 +2367,52 @@ mod tests {
         // Chromium requests the rendered documents with the computed User-Agent.
         options.browser_enabled = true;
         assert_eq!(Crawler::reported_user_agent(&options, computed()), "Computed/2.0");
+    }
+
+    /// The User-Agent a crawl with the given extra arguments sends.
+    fn final_user_agent_of(args: &[&str]) -> String {
+        let mut argv = vec![
+            "siteone-crawler".to_string(),
+            "--url=https://example.com".to_string(),
+            format!("--config-file={}", if cfg!(windows) { "NUL" } else { "/dev/null" }),
+        ];
+        argv.extend(args.iter().map(|arg| arg.to_string()));
+        Crawler::build_final_user_agent(&crate::options::core_options::parse_argv(&argv).unwrap())
+    }
+
+    #[test]
+    fn default_desktop_user_agent_names_the_fixed_chrome_version() {
+        assert_eq!(
+            final_user_agent_of(&[]),
+            format!(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{}.0.0.0 Safari/537.36 SiteOne-Crawler/{}",
+                version::CHROME_MAJOR,
+                version::CODE
+            )
+        );
+    }
+
+    #[test]
+    fn other_user_agents_are_not_touched_by_the_chrome_version() {
+        assert_eq!(
+            final_user_agent_of(&["--device=mobile"]),
+            format!(
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 15_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.0 Mobile/15A5370a Safari/604.1 SiteOne-Crawler/{}",
+                version::CODE
+            )
+        );
+        assert_eq!(
+            final_user_agent_of(&["--device=tablet"]),
+            format!(
+                "Mozilla/5.0 (Linux; Android 11; SAMSUNG SM-T875) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/14.0 Chrome/87.0.4280.141 Safari/537.36 SiteOne-Crawler/{}",
+                version::CODE
+            )
+        );
+        assert_eq!(
+            final_user_agent_of(&["--user-agent=MyBot/1.0"]),
+            format!("MyBot/1.0 SiteOne-Crawler/{}", version::CODE)
+        );
+        assert_eq!(final_user_agent_of(&["--user-agent=MyBot/1.0 !"]), "MyBot/1.0");
     }
 
     #[test]

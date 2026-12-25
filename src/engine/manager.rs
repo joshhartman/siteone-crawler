@@ -96,26 +96,7 @@ impl Manager {
         let command = utils::format_command_from_argv(&std::env::args().collect::<Vec<_>>());
         let hostname = gethostname::gethostname().to_string_lossy().to_string();
 
-        // Build the final user agent the same way Crawler does
-        let final_user_agent = {
-            let base = if let Some(ref ua) = options.user_agent {
-                ua.clone()
-            } else {
-                match options.device {
-                    crate::types::DeviceType::Desktop => format!(
-                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{}.0.0.0 Safari/537.36",
-                        chrono::Utc::now().format("%y")
-                    ),
-                    crate::types::DeviceType::Mobile => "Mozilla/5.0 (iPhone; CPU iPhone OS 15_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.0 Mobile/15A5370a Safari/604.1".to_string(),
-                    crate::types::DeviceType::Tablet => "Mozilla/5.0 (Linux; Android 11; SAMSUNG SM-T875) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/14.0 Chrome/87.0.4280.141 Safari/537.36".to_string(),
-                }
-            };
-            if base.ends_with('!') {
-                base.trim_end_matches('!').trim_end().to_string()
-            } else {
-                format!("{} SiteOne-Crawler/{}", base, version::CODE)
-            }
-        };
+        let final_user_agent = Crawler::build_final_user_agent(&options);
         let final_user_agent = Crawler::reported_user_agent(&options, final_user_agent);
 
         let crawler_info = Info::new(

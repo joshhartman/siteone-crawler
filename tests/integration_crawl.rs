@@ -1708,6 +1708,68 @@ fn custom_headers_reach_the_crawled_host_only() {
     );
 }
 
+/// Without `--user-agent` a desktop crawl sends the User-Agent of the Chrome version in
+/// `version::CHROME_MAJOR` plus the crawler's signature, and the reports show the same value.
+/// The robots.txt request names only the crawler.
+#[test]
+fn default_user_agent_names_the_fixed_chrome_version() {
+    let site = RecordingServer::start(vec![Route {
+        path: "/",
+        headers: vec![("Content-Type", "text/html; charset=utf-8".to_string())],
+        body: b"<html><head><title>Home</title></head><body>Home</body></html>".to_vec(),
+    }]);
+
+    let output = run_crawler(&[
+        NO_CONFIG_FILE,
+        &format!("--url={}", site.url()),
+        "--single-page",
+        "--output=json",
+        LOCAL_ANALYZERS,
+        "--http-cache-dir=",
+        "--output-html-report=",
+        "--output-json-file=",
+        "--output-text-file=",
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let signature = format!("SiteOne-Crawler/{}", siteone_crawler::version::CODE);
+    let expected = format!(
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{}.0.0.0 Safari/537.36 {signature}",
+        siteone_crawler::version::CHROME_MAJOR
+    );
+    let requests = site.requests();
+    let user_agents_of = |request_line: &str| -> Vec<String> {
+        let head = requests
+            .iter()
+            .find(|head| head.starts_with(request_line))
+            .unwrap_or_else(|| panic!("no request {request_line:?} in {requests:?}"));
+        head.lines()
+            .filter(|line| line.to_ascii_lowercase().starts_with("user-agent:"))
+            .map(str::to_ascii_lowercase)
+            .collect()
+    };
+    assert_eq!(
+        user_agents_of("GET / "),
+        vec![format!("user-agent: {}", expected.to_ascii_lowercase())]
+    );
+    assert_eq!(
+        user_agents_of("GET /robots.txt "),
+        vec![format!("user-agent: {}", signature.to_ascii_lowercase())]
+    );
+
+    let json: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&output.stdout)).expect("JSON on stdout");
+    assert_eq!(
+        json["crawler"]["finalUserAgent"], expected,
+        "reports show the User-Agent that the crawled host received"
+    );
+}
+
 /// #104: with `--progress-interval` the console gets periodic progress lines instead of one table
 /// row per URL, while the text report keeps every row.
 #[test]
