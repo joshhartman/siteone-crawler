@@ -132,10 +132,9 @@ cargo test -p siteone-crawler-gui
   The app's views, counts and link report take the new answers, so they show what is still broken (a
   URL that answers OK now leaves them; no list of retried URLs is kept); the crawler's HTML report, result
   JSON and scores stay as the crawl wrote them (the app says so and offers *Run again*). The retry
-  stores its answer in the HTTP cache, but a later crawl is sure to see it only for images and the
-  start page: depending on timing the crawler requests a page found as a link with an `Origin`
-  header, which is part of the cache key, so it may reuse its own stored 404 of that page for the
-  cache's lifetime (24 h by default). A run from History that used `--http-auth` or `--header`
+  stores its answer in the HTTP cache and a later crawl with the same settings reads it from there
+  (a retry of an answer stored less than a second before runs with the cache off and stores
+  nothing). A run from History that used `--http-auth` or `--header`
   (History keeps neither) retries external links only; Setup's password is never used in its place.
 - *Run again* from History cannot bring back `--header` values or passwords; it names them and
   clears Setup's passwords (the AI API key stays). *Run again* of the run just made restores its

@@ -160,6 +160,9 @@ fn a_repaired_url_gets_its_new_answer_and_it_is_stored_for_the_next_crawl() {
     // A stored 404 is reused by the next crawl (the crawler never reuses a 429/5xx or a failure).
     server.fix();
     let before = server.counts();
+    // A retry ignores a stored answer that is at least a second old (--http-cache-ttl=0s); with a
+    // younger one it runs with the cache off and stores nothing.
+    std::thread::sleep(Duration::from_millis(1100));
 
     let run_dir = tmp.path().join("retry-run");
     std::fs::create_dir_all(&run_dir).expect("run dir");
@@ -190,24 +193,15 @@ fn a_repaired_url_gets_its_new_answer_and_it_is_stored_for_the_next_crawl() {
         );
     }
 
-    // The next crawl with the same settings: the image's retried 200 comes from the cache without a
-    // request. The page was found as a link: depending on timing the crawler requests it with or
-    // without an `Origin` header, which is part of the cache key, in either crawl. So it gets the
-    // retried 200 from the cache, requests the page again, or reuses its own stored 404 (GUI-SPEC
-    // §4.9) — never anything else.
+    // The next crawl with the same settings reads both retried answers from the cache without a
+    // request. A crawl may send an `Origin` header with the page, which it finds as a link, and a
+    // retry never sends one, but `Origin` is not part of the cache key.
     let (second, _) = crawl(tmp.path(), &site);
-    assert_eq!(row_status(&second, "/flaky.png"), (200, true));
     let after_crawl = server.counts();
-    assert_eq!(after_crawl.get("/flaky.png"), after_retry.get("/flaky.png"));
-    let page = row_status(&second, "/flaky-page");
-    let requested = after_crawl.get("/flaky-page") != after_retry.get("/flaky-page");
-    assert!(
-        matches!(
-            (page, requested),
-            ((200, true), false) | ((200, false), true) | ((404, true), false)
-        ),
-        "{page:?}, requested again: {requested}"
-    );
+    for path in ["/flaky-page", "/flaky.png"] {
+        assert_eq!(row_status(&second, path), (200, true), "{path}");
+        assert_eq!(after_crawl.get(path), after_retry.get(path), "{path}");
+    }
 }
 
 #[test]
