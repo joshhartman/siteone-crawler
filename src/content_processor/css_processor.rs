@@ -419,10 +419,11 @@ impl ContentProcessor for CssProcessor {
             }]
         };
 
-        let relative = |found_url: &str| {
+        // `requested` is `found_url` as the crawl read it, which the lookup of stored files knows
+        let relative = |found_url: &str, requested: &str| {
             // A target stored as an image has the file name of an `<img src>` target, also
             // when its URL has no extension (`img/pattern.jpg`)
-            let attribute = is_stored_as_image(url, found_url, &self.config).then_some("src");
+            let attribute = is_stored_as_image(url, requested, &self.config).then_some("src");
             convert_url_to_relative(url, found_url, attribute, &self.config)
         };
 
@@ -435,7 +436,7 @@ impl ContentProcessor for CssProcessor {
             let css_text = decoded.as_ref().map_or(written, |(css_text, _)| css_text.as_str());
             for mut found in offline_urls(css_text, true, |_| false) {
                 let found_url = &css_text[found.clone()];
-                let mut relative_url = relative(found_url);
+                let mut relative_url = relative(found_url, found_url);
                 if let Some((_, after_reference)) = &decoded {
                     // The URL is replaced where it is written, escaped for an attribute value,
                     // and one that the conversion leaves as it is stays as it is written
@@ -456,10 +457,15 @@ impl ContentProcessor for CssProcessor {
             }
         }
         if is_page {
-            let is_stored_file = |found_url: &str| is_stored_as_file(url, found_url, &self.config);
+            // Script and other text: there the crawl read `&amp;` and `&#38;` as `&`, as
+            // `convert_url_to_relative` does, and stored the target under that URL. In CSS
+            // `&amp;` is literal.
+            let requested = |found_url: &str| found_url.replace("&#38;", "&").replace("&amp;", "&");
+            let is_stored_file = |found_url: &str| is_stored_as_file(url, &requested(found_url), &self.config);
             for found in offline_urls(content, false, is_stored_file) {
                 if !is_inline_css(&css, found.start) {
-                    let relative_url = relative(&content[found.clone()]);
+                    let found_url = &content[found.clone()];
+                    let relative_url = relative(found_url, &requested(found_url));
                     urls.push((found, relative_url));
                 }
             }
@@ -1204,6 +1210,34 @@ mod tests {
              var a = getUrl(\"/cur/hand.cur\"); var b = geturl(\"/cur/hand.cur\"); var c = new URL(\"/cur/hand.cur\");\n\
              var d = \"URL(/cur/hand.cur)\"; var e = _url(/cur/hand.cur); var f = x-url(/cur/hand.cur);\n\
              var g = Url(/bg/extless); var h = \"url(/cur/unknown.cur)\"; var i = new URL(location.href);</script>"
+        );
+    }
+
+    #[test]
+    fn a_url_in_other_text_is_looked_up_as_the_crawl_requested_it() {
+        use crate::content_processor::base_processor::StoredUrl;
+
+        // Outside the CSS of a page the crawl reads `&amp;` as `&` and stored the target under
+        // that URL. In CSS text `&amp;` is literal: that request was another URL.
+        let mut config = make_config();
+        let stored_url: StoredUrlFn = std::sync::Arc::new(|url: &str| match url {
+            "https://example.com/cur/q.cur?a=1&b=2" => Some(StoredUrl::Content(ContentTypeId::Other)),
+            "https://example.com/gen/image?id=5&w=300" => Some(StoredUrl::Content(ContentTypeId::Image)),
+            _ => None,
+        });
+        config.stored_url = Some(stored_url);
+        let html = "<div data-cur=\"url(/cur/q.cur?a=1&amp;b=2)\" data-cur2=\"url(/cur/q.cur?a=1&b=2)\"></div>\n\
+                    <div data-bg=\"url(/gen/image?id=5&amp;w=300)\" data-bg2=\"url(/gen/image?id=5&w=300)\"></div>\n\
+                    <script>var c = \"url(/cur/q.cur?a=1&amp;b=2)\"; var d = \"url(/cur/other.cur?a=1&amp;b=2)\";</script>\n\
+                    <div style=\"background:url(/gen/image?id=5&amp;w=300)\"></div>\n\
+                    <style>a{background:url(/gen/image?id=5&amp;w=300)}</style>";
+        assert_eq!(
+            offline_with(config, ContentTypeId::Html, "https://example.com/dir/page.html", html),
+            "<div data-cur=\"url(../cur/q.ed04c91cf6.cur)\" data-cur2=\"url(../cur/q.ed04c91cf6.cur)\"></div>\n\
+             <div data-bg=\"url(../gen/image.62f0cfbcdf.jpg)\" data-bg2=\"url(../gen/image.62f0cfbcdf.jpg)\"></div>\n\
+             <script>var c = \"url(../cur/q.ed04c91cf6.cur)\"; var d = \"url(/cur/other.cur?a=1&amp;b=2)\";</script>\n\
+             <div style=\"background:url(../gen/image.62f0cfbcdf.jpg)\"></div>\n\
+             <style>a{background:url(../gen/image.62f0cfbcdf.html)}</style>"
         );
     }
 
