@@ -11,8 +11,8 @@
 mod common;
 
 use common::{
-    LocalServer, MockLlm, MockResponse, MockRoute, NO_CONFIG_FILE, RecordingServer, Redirect, RedirectServer, Route,
-    TempDir, run_crawler, run_crawler_json,
+    LocalServer, MockLlm, MockResponse, MockRoute, NO_CONFIG_FILE, NON_BROWSER_USER_AGENT, RecordingServer, Redirect,
+    RedirectServer, Route, TempDir, run_crawler, run_crawler_json,
 };
 use std::path::Path;
 use std::sync::Mutex;
@@ -1450,6 +1450,7 @@ fn http_cache_hit_keeps_content_encoding_and_decoded_size() {
     let crawl = || -> serde_json::Value {
         let output = run_crawler(&[
             NO_CONFIG_FILE,
+            NON_BROWSER_USER_AGENT,
             &format!("--url={}", server.url()),
             "--single-page",
             "--output=json",
@@ -1508,6 +1509,7 @@ fn brotli_response_keeps_content_encoding_and_passes_the_brotli_check() {
 
     let output = run_crawler(&[
         NO_CONFIG_FILE,
+        NON_BROWSER_USER_AGENT,
         &format!("--url={}", server.url()),
         "--single-page",
         "--output=json",

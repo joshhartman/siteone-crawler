@@ -23,6 +23,11 @@ pub const NO_CONFIG_FILE: &str = if cfg!(windows) {
     "--config-file=/dev/null"
 };
 
+/// `--user-agent` without a browser token, for tests that check `Content-Encoding` or
+/// `Content-Length` as received: security software on a developer machine may rewrite the
+/// responses to a browser-like User-Agent, also on 127.0.0.1.
+pub const NON_BROWSER_USER_AGENT: &str = "--user-agent=siteone-crawler-test";
+
 /// Run the crawler with given arguments and return Output.
 pub fn run_crawler(args: &[&str]) -> Output {
     Command::new(binary_path())
