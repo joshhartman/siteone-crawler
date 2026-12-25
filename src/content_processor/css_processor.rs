@@ -438,8 +438,9 @@ impl ContentProcessor for CssProcessor {
                 let found_url = &css_text[found.clone()];
                 let mut relative_url = relative(found_url, found_url);
                 if let Some((_, after_reference)) = &decoded {
-                    // The URL is replaced where it is written, escaped for an attribute value,
-                    // and one that the conversion leaves as it is stays as it is written
+                    // The URL is replaced where it is written, escaped for an attribute value
+                    // (a `>` would end the tag of an unquoted one), and one that the conversion
+                    // leaves as it is stays as it is written
                     if relative_url == found_url {
                         continue;
                     }
@@ -449,7 +450,9 @@ impl ContentProcessor for CssProcessor {
                     relative_url = relative_url
                         .replace('&', "&amp;")
                         .replace('"', "&quot;")
-                        .replace('\'', "&#39;");
+                        .replace('\'', "&#39;")
+                        .replace('<', "&lt;")
+                        .replace('>', "&gt;");
                     found = as_written;
                 }
                 let in_page = part.range.start + found.start..part.range.start + found.end;
@@ -1415,6 +1418,18 @@ mod tests {
                 "<div style=\"background:url(../img/a.png?x=1&amp;y=2),url(../img/b(&quot;c&#39;).png)\"></div>"
             ),
             "<div style=\"background:url(/img/a.png?x=1&amp;y=2),url(/img/b(&quot;c&#39;).png)\"></div>"
+        );
+        // A `>` would end the tag of an unquoted attribute value inside the URL
+        assert_eq!(
+            offline_with(
+                preserve_urls(),
+                ContentTypeId::Html,
+                page,
+                "<div style=background:url(../img/a&gt;b.png)>unquoted</div>\
+                 <div style=\"background:url(../img/c&gt;d.png?x=1&amp;y=2)\">quoted</div>"
+            ),
+            "<div style=background:url(/img/a&gt;b.png)>unquoted</div>\
+             <div style=\"background:url(/img/c&gt;d.png?x=1&amp;y=2)\">quoted</div>"
         );
         // A URL that the conversion leaves as it is stays as it is written
         let as_written = "<div style=\"background:url(/img/a.png?v=1&w=2),url(/img/a.png?x=1&amp;y=2)\"></div>";
