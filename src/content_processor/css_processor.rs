@@ -97,6 +97,34 @@ fn css_comments_and_strings(css: &str) -> Vec<Range<usize>> {
     ranges
 }
 
+/// Whether the `url(` at `at` stands in an `@namespace` statement. The statement starts after the
+/// last `;`, `{` or `}` that is not in a comment or a string (`before`: those of
+/// `css_comments_and_strings` that end before `at`), and comments may stand before its first word.
+fn is_namespace_statement(css: &str, before: &[Range<usize>], at: usize) -> bool {
+    let bytes = css.as_bytes();
+    let mut not_css = before.iter().rev().peekable();
+    let mut start = at;
+    while start > 0 {
+        if let Some(range) = not_css.next_if(|range| range.end >= start) {
+            start = range.start;
+        } else if matches!(bytes[start - 1], b';' | b'{' | b'}') {
+            break;
+        } else {
+            start -= 1;
+        }
+    }
+    let mut statement = css[start..at].trim_start();
+    while let Some((_, rest)) = statement
+        .strip_prefix("/*")
+        .and_then(|comment| comment.split_once("*/"))
+    {
+        statement = rest.trim_start();
+    }
+    statement
+        .get(..10)
+        .is_some_and(|word| word.eq_ignore_ascii_case("@namespace"))
+}
+
 /// The CSS of a `style` attribute written with character references: `raw` decoded once, as the
 /// HTML parser decodes an attribute value, and where the text after each reference starts, in the
 /// CSS and in `raw`. A reference starts at `&` and ends before the next one, so `raw` is decoded
@@ -252,9 +280,7 @@ impl CssProcessor {
                 if !is_font && !is_css && !RE_IS_IMAGE.is_match(url) {
                     // Not a file to load: `url(var(--x))` is an invalid token, which browsers
                     // ignore, and `@namespace url(…)` only names an XML namespace.
-                    let statement = css[..m.start()].rsplit([';', '{', '}']).next().unwrap_or("");
-                    let is_namespace = statement.trim_start().to_ascii_lowercase().starts_with("@namespace");
-                    if !every_url || url.contains('(') || is_namespace {
+                    if !every_url || url.contains('(') || is_namespace_statement(css, &not_css[..next], whole.start()) {
                         continue;
                     }
                 }
@@ -516,6 +542,48 @@ mod tests {
         assert_eq!(
             sorted_urls(processor.find_urls_for_content_type(&html, ContentTypeId::Html, &page)),
             ["/a.png", "/img?id=3", "bg/inline", "bg/pattern", "x.cur"]
+        );
+    }
+
+    #[test]
+    fn a_namespace_url_is_not_a_file_whatever_stands_before_its_statement() {
+        let processor = CssProcessor::new(make_config());
+        // A comment before the statement, also one that holds `;`, `{` or `}`, is not part of
+        // it, and neither is a `;` inside a string. The last three lines are files to load.
+        let css = "@charset \"UTF-8\";\n/* XML namespaces; keep {these} */\n@namespace url(http://ns.example/after-comment);\n\
+                   /* a comment first */ @namespace svg url(http://ns.example/svg);\n\
+                   @import \"a;b.css\"; /* c */ /* d */\n @namespace x url(/ns/after-string);\n\
+                   @namespace/* c */y url(/ns/comment-inside); @namespace url(/ns/plain); @NAMESPACE z url(/ns/upper);\n\
+                   a{background:url(/img/after-namespace)} b:after{content:\";@namespace \" url(/img/after-string)}\n\
+                   /* ;@namespace */ @import url(/styles/after-comment);\n\
+                   /* @namespace */ c{background:url(/img/in-rule)}";
+        let files = [
+            "/img/after-namespace",
+            "/img/after-string",
+            "/img/in-rule",
+            "/styles/after-comment",
+        ];
+        let source = ParsedUrl::parse("https://example.com/css/style.css", None);
+        assert_eq!(
+            sorted_urls(processor.find_urls_for_content_type(css, ContentTypeId::Stylesheet, &source)),
+            files
+        );
+
+        // The same in a <style> element
+        let page = ParsedUrl::parse("https://example.com/", None);
+        let html = format!("<style>{css}</style>");
+        assert_eq!(
+            sorted_urls(processor.find_urls_for_content_type(&html, ContentTypeId::Html, &page)),
+            files
+        );
+
+        // And in a style attribute, as written and decoded, where an at-rule is no declaration
+        let html = "<div style=\"/* c */ @namespace url(/ns/attr)\"></div>\
+                    <div style=\"/* a;b */ @namespace url(/ns/attr-semicolon); background:url(/img/attr)\"></div>\
+                    <div style=\"/* &quot;;&quot; */ @namespace url(/ns/attr-decoded)\"></div>";
+        assert_eq!(
+            sorted_urls(processor.find_urls_for_content_type(html, ContentTypeId::Html, &page)),
+            ["/img/attr"]
         );
     }
 
