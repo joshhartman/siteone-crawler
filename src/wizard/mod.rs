@@ -2,7 +2,7 @@
 // (c) Jan Reges <jan.reges@siteone.cz>
 
 mod form;
-mod presets;
+pub mod presets;
 
 use colored::Colorize;
 use inquire::ui::{Color, RenderConfig, StyleSheet, Styled};
