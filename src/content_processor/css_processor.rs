@@ -271,13 +271,14 @@ impl CssProcessor {
     /// CSS extension counts as an image, and the URL is taken as written. In other text (a whole
     /// HTML page, where the pattern also matches script and prose) only those with such an
     /// extension are kept, read as a capture (`&amp;` is `&`, a stray quote or trailing `&` is cut
-    /// off). `in_page` maps the offset of a URL in `css` to its offset in the page; `None` means
-    /// the URL is not taken from this text.
+    /// off). `of_a_page`: the CSS is that of a page, not a stylesheet. `in_page` maps the offset of
+    /// a URL in `css` to its offset in the page; `None` means the URL is not taken from this text.
     fn add_css_urls(
         &self,
         found_urls: &mut FoundUrls,
         css: &str,
         every_url: bool,
+        of_a_page: bool,
         source_url: &str,
         in_page: impl Fn(usize) -> Option<usize>,
     ) {
@@ -313,6 +314,13 @@ impl CssProcessor {
                     if !every_url || url.contains('(') || is_namespace_statement(css, &not_css[..next], whole.start()) {
                         continue;
                     }
+                    // A backslash is a CSS escape, which this code does not decode, and the URL
+                    // parser would read it as a slash: `/\host/x` would be requested from another
+                    // host. In the CSS of a page such a URL is left out. A stylesheet keeps it:
+                    // `url(/img/a\ b)` is read right there (`\ ` is a space).
+                    if of_a_page && url.contains('\\') {
+                        continue;
+                    }
                 }
                 let is_image = !is_font && !is_css;
 
@@ -343,6 +351,7 @@ impl ContentProcessor for CssProcessor {
             &mut found_urls,
             content,
             false,
+            false,
             &source_url.get_full_url(true, false),
             Some,
         );
@@ -372,21 +381,21 @@ impl ContentProcessor for CssProcessor {
                 if part.is_attribute && written.contains('&') {
                     // An attribute value is CSS once its character references are decoded
                     let (decoded, after_reference) = decode_style_attribute(written);
-                    self.add_css_urls(&mut found_urls, &decoded, true, &source_url, |offset| {
+                    self.add_css_urls(&mut found_urls, &decoded, true, true, &source_url, |offset| {
                         Some(part.range.start + offset_as_written(&after_reference, offset))
                     });
                 } else {
-                    self.add_css_urls(&mut found_urls, written, true, &source_url, |offset| {
+                    self.add_css_urls(&mut found_urls, written, true, true, &source_url, |offset| {
                         Some(part.range.start + offset)
                     });
                 }
             }
-            self.add_css_urls(&mut found_urls, content, false, &source_url, |offset| {
+            self.add_css_urls(&mut found_urls, content, false, true, &source_url, |offset| {
                 (!is_inline_css(&css, offset)).then_some(offset)
             });
         } else {
             let every_url = content_type == ContentTypeId::Stylesheet;
-            self.add_css_urls(&mut found_urls, content, every_url, &source_url, Some);
+            self.add_css_urls(&mut found_urls, content, every_url, false, &source_url, Some);
         }
         (found_urls.get_count() > 0).then_some(found_urls)
     }
@@ -706,6 +715,50 @@ mod tests {
              </svg><svg><style><![CDATA[d{fill:url(svg/cdata.a4c591bad0.png)} \
              e{fill:url(svg/cdata-noext.a4c591bad0.html)}]]></style><style>f{fill:url(svg/plain-noext.html)}</style></svg>\
              <style>g{background:url(html/amp.a4c591bad0.png)} h{background:url(html/noext.a4c591bad0.html)}</style>"
+        );
+    }
+
+    #[test]
+    fn an_extensionless_url_with_a_backslash_in_the_css_of_a_page_is_not_requested() {
+        // A backslash is a CSS escape, which is not decoded here, and the URL parser would read
+        // `/\shop.example/x` as a URL on another host
+        let processor = CssProcessor::new(make_config());
+        let page = ParsedUrl::parse("https://example.com/", None);
+        let html = |extension: &str| {
+            format!(
+                "<style>a{{background:url(/\\shop.example/img/style{extension})}} \
+                 b{{background:url(\"\\/shop.example/img/quoted{extension}\")}} c{{background:url(/img/sp\\ ace{extension})}} \
+                 d{{background:url (\\\n/shop.example/img/newline{extension}?q=1)}}</style>\
+                 <div style=\"background:url(/\\shop.example/img/attr{extension})\"></div>\
+                 <div style=\"font-family:&quot;A&quot;;background:url(/\\shop.example/img/decoded{extension}),\
+                 url(&#92;/shop.example/img/reference{extension})\"></div>\
+                 <div style=\"background:url(/img/live{extension})\"></div>"
+            )
+        };
+        assert_eq!(
+            sorted_urls(processor.find_urls_for_content_type(&html("-noext"), ContentTypeId::Html, &page)),
+            ["/img/live-noext"]
+        );
+        // With an image, font or CSS extension the URL is read as it always was
+        assert_eq!(
+            sorted_urls(processor.find_urls_for_content_type(&html(".png"), ContentTypeId::Html, &page)),
+            [
+                "/\\shop.example/img/attr.png",
+                "/\\shop.example/img/decoded.png",
+                "/\\shop.example/img/style.png",
+                "/img/live.png",
+                "/img/sp%20ace.png",
+                "\\\n/shop.example/img/newline.png?q=1",
+                "\\/shop.example/img/quoted.png",
+                "\\/shop.example/img/reference.png",
+            ]
+        );
+        // And so is the URL of a stylesheet: `\ ` is an escaped space
+        let css = "a{background:url(/img/sp\\ ace)} b{background:url(\"/img/q\\ sp\")}";
+        let stylesheet = ParsedUrl::parse("https://example.com/css/style.css", None);
+        assert_eq!(
+            sorted_urls(processor.find_urls_for_content_type(css, ContentTypeId::Stylesheet, &stylesheet)),
+            ["/img/q%20sp", "/img/sp%20ace"]
         );
     }
 
