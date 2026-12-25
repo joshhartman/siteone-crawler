@@ -72,6 +72,10 @@ static RE_COMMENT_OR_START_TAG: Lazy<Regex> = Lazy::new(|| {
     .unwrap()
 });
 
+/// Text without a match cannot hold a `url()`: it has neither the letters `url`, in any case, nor
+/// a numeric character reference, which may stand for one of them in a `style` attribute.
+static RE_MAY_HOLD_URL: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)url|&#").unwrap());
+
 /// Elements whose content is text, never markup.
 const RAW_TEXT_ELEMENTS: &[&str] = &[
     "script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes",
@@ -239,12 +243,12 @@ impl HtmlProcessor {
     }
 
     /// Find font URLs in link tags and, outside the CSS of the page (`css`), in `url()`
-    fn find_fonts(&self, html: &str, css: &[InlineCss], source_url: &ParsedUrl, found_urls: &mut FoundUrls) {
+    fn find_fonts(&self, html: &str, css: &PageCss, source_url: &ParsedUrl, found_urls: &mut FoundUrls) {
         let source_url_str = source_url.get_full_url(true, false);
 
         // url() of a font in script or other text
         let mut font_urls = capture_hits(&RE_FONT_URL, html);
-        font_urls.retain(|hit| !is_inline_css(css, hit.offset));
+        drop_hits_in_css(&mut font_urls, html, css);
         add_hits(found_urls, font_urls, &source_url_str, UrlSource::CssUrl);
 
         // <link href="...(font extensions)"
@@ -257,7 +261,7 @@ impl HtmlProcessor {
     }
 
     /// Find image URLs from various sources; a `url()` only outside the CSS of the page (`css`)
-    fn find_images(&self, html: &str, css: &[InlineCss], source_url: &ParsedUrl, found_urls: &mut FoundUrls) {
+    fn find_images(&self, html: &str, css: &PageCss, source_url: &ParsedUrl, found_urls: &mut FoundUrls) {
         let source_url_str = source_url.get_full_url(true, false);
 
         // <img>/<source> image attributes, lazy-loading variants included (#109)
@@ -313,7 +317,7 @@ impl HtmlProcessor {
 
         // url() of an image in script or other text
         let mut image_urls = capture_hits(&RE_CSS_URL_IMAGE, html);
-        image_urls.retain(|hit| !is_inline_css(css, hit.offset));
+        drop_hits_in_css(&mut image_urls, html, css);
         add_hits(found_urls, image_urls, &source_url_str, UrlSource::CssUrl);
 
         // srcset candidates of <img>/<source> (collected above) and imagesrcset
@@ -856,11 +860,7 @@ impl ContentProcessor for HtmlProcessor {
 
         // The CSS of the page is read by the CssProcessor, which knows CSS: the `url()` patterns
         // here are for script and other text.
-        let css = if self.config.fonts_enabled || self.config.images_enabled {
-            inline_css(content)
-        } else {
-            Vec::new()
-        };
+        let css = PageCss::new();
 
         if self.config.fonts_enabled {
             self.find_fonts(content, &css, source_url, &mut found_urls);
@@ -1027,6 +1027,17 @@ fn capture_hits<'a>(re: &Regex, html: &'a str) -> Vec<Hit<'a>> {
         .collect()
 }
 
+/// The CSS of a page, looked for when it is first needed: most pages have no `url()` hit.
+type PageCss = std::cell::OnceCell<Vec<InlineCss>>;
+
+/// Drops the hits that lie in the CSS of the page `html`.
+fn drop_hits_in_css(hits: &mut Vec<Hit>, html: &str, css: &PageCss) {
+    if !hits.is_empty() {
+        let css = css.get_or_init(|| inline_css(html));
+        hits.retain(|hit| !is_inline_css(css, hit.offset));
+    }
+}
+
 fn add_hits(found_urls: &mut FoundUrls, hits: Vec<Hit>, source_url: &str, source: UrlSource) {
     for hit in hits {
         found_urls.add_url_with_details(hit.url, hit.offset, hit.text, source_url, source);
@@ -1163,7 +1174,7 @@ pub(crate) struct InlineCss {
 /// script string, in a `<textarea>` or `<title>`, or in an attribute value. Neither is a `<style>`
 /// with a `type` other than `text/css`. Nor is anything inside a `<template>`, whose content is
 /// not part of the page, unless it is a declarative shadow root (`shadowrootmode`). Of the
-/// `style` attributes only those with a `(` are returned: the others cannot hold a `url()`.
+/// `style` attributes only those that can hold a `url()` are returned (`style_attribute_value`).
 pub(crate) fn inline_css(html: &str) -> Vec<InlineCss> {
     let mut css = Vec::new();
     let mut position = 0;
@@ -1292,8 +1303,9 @@ fn has_shadowrootmode(attributes: &str) -> bool {
         .any(|attribute| attribute[2].eq_ignore_ascii_case("shadowrootmode"))
 }
 
-/// Where the value of the `style` attribute is in these attributes of a start tag, when it holds
-/// a `(`. The first `style` attribute counts: the HTML parser drops a repeated attribute.
+/// Where the value of the `style` attribute is in these attributes of a start tag, when it can
+/// hold a `url()`: it has a `(` and `may_hold_url`, which `rgb(…)` or `calc(…)` alone has not. The
+/// first `style` attribute counts: the HTML parser drops a repeated attribute.
 fn style_attribute_value(attributes: &str) -> Option<std::ops::Range<usize>> {
     // Most tags have no style attribute: they are not read attribute by attribute
     if !attributes
@@ -1307,7 +1319,12 @@ fn style_attribute_value(attributes: &str) -> Option<std::ops::Range<usize>> {
         .captures_iter(attributes)
         .find(|attribute| attribute[2].eq_ignore_ascii_case("style"))?;
     let value = attribute.get(3).or(attribute.get(4)).or(attribute.get(5))?;
-    value.as_str().contains('(').then(|| value.range())
+    (value.as_str().contains('(') && may_hold_url(value.as_str())).then(|| value.range())
+}
+
+/// Whether `text` (a page, or the value of a `style` attribute as written) can hold a `url()`.
+pub(crate) fn may_hold_url(text: &str) -> bool {
+    RE_MAY_HOLD_URL.is_match(text)
 }
 
 /// Whether a `<style>` with these attributes holds CSS for a browser: it has no `type`, an empty
@@ -1873,6 +1890,28 @@ mod tests {
 
     fn inline_css_parts(html: &str) -> Vec<&str> {
         inline_css(html).iter().map(|part| &html[part.range.clone()]).collect()
+    }
+
+    #[test]
+    fn only_a_style_attribute_that_can_hold_a_url_is_inline_css() {
+        // Most style attributes with a parenthesis hold `rgb(…)` or `calc(…)`. A numeric
+        // character reference may stand for a letter of `url`.
+        let html = concat!(
+            "<p style=\"font-family:&quot;Open Sans&quot;,sans-serif;color:rgb(0,0,0)\"></p>",
+            "<p style=\"width:calc(100% - 2px)\"></p>",
+            "<p style=\"background:URL (/a)\"></p>",
+            "<p style=\"background:&#117;rl(/b);color:rgb(0,0,0)\"></p>",
+            "<p style=\"font-family:&#39;A&#39;;color:rgb(0,0,0)\"></p>",
+            "<p style=\"cursor:url\"></p>",
+        );
+        assert_eq!(
+            inline_css_parts(html),
+            [
+                "background:URL (/a)",
+                "background:&#117;rl(/b);color:rgb(0,0,0)",
+                "font-family:&#39;A&#39;;color:rgb(0,0,0)",
+            ]
+        );
     }
 
     #[test]

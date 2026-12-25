@@ -12,7 +12,7 @@ use crate::content_processor::base_processor::{
     ProcessorConfig, StoredUrlFn, convert_url_to_relative, is_relevant, is_stored_as_file, is_stored_as_image,
 };
 use crate::content_processor::content_processor::ContentProcessor;
-use crate::content_processor::html_processor::{InlineCss, inline_css, is_inline_css};
+use crate::content_processor::html_processor::{InlineCss, inline_css, is_inline_css, may_hold_url};
 use crate::engine::found_url::{UrlSource, decode_attribute_value};
 use crate::engine::found_urls::FoundUrls;
 use crate::engine::parsed_url::ParsedUrl;
@@ -338,6 +338,11 @@ impl ContentProcessor for CssProcessor {
         let source_url = source_url.get_full_url(true, false);
         let mut found_urls = FoundUrls::new();
         if content_type == ContentTypeId::Html {
+            // A page that cannot hold a `url()` is not searched for its CSS: that search is most
+            // of the time a page spends here, and all workers wait for it
+            if !may_hold_url(content) {
+                return None;
+            }
             // The text of each <style> element and the value of each style attribute is CSS and is
             // read as such. The rest of the page is script and other text, so the pass over the
             // whole page leaves the CSS out.
@@ -595,6 +600,28 @@ mod tests {
         assert_eq!(
             sorted_urls(processor.find_urls_for_content_type(html, ContentTypeId::Html, &page)),
             ["/img/attr"]
+        );
+    }
+
+    #[test]
+    fn a_page_or_style_attribute_without_the_letters_of_url_is_not_read_but_a_reference_counts() {
+        let processor = CssProcessor::new(make_config());
+        let page = ParsedUrl::parse("https://example.com/", None);
+        let urls = |html: &str| sorted_urls(processor.find_urls_for_content_type(html, ContentTypeId::Html, &page));
+        assert_eq!(
+            urls("<p style=\"font-family:&quot;Open Sans&quot;;color:rgb(0,0,0)\">x</p><style>a{color:red}</style>"),
+            Vec::<String>::new()
+        );
+        // `&#117;` is `u` once the attribute value is decoded, and `URL (` is read as before
+        assert_eq!(
+            urls("<p style=\"background:&#117;rl(/a);color:rgb(0,0,0)\">x</p>"),
+            ["/a"]
+        );
+        assert_eq!(
+            urls(
+                "<p style=\"font-family:&quot;A&quot;;background:URL (/b)\">x</p><style>a{background:Url(/c)}</style>"
+            ),
+            ["/b", "/c"]
         );
     }
 
