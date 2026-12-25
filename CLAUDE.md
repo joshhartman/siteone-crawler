@@ -118,6 +118,8 @@ Each analyzer implements the `Analyzer` trait (`analysis/analyzer.rs`). Analyzer
 
 Content processors implement `ContentProcessor` (`content_processor/content_processor.rs`) and run **during crawl** on each URL's response body. They serve two purposes: (1) transform content for offline/markdown export (rewrite URLs to relative paths), and (2) extract metadata (links, assets). Processors are type-specific: `HtmlProcessor` handles HTML, `CssProcessor` handles CSS `url()` references, etc. The `ContentProcessorManager` dispatches to the right processor based on content type.
 
+`CssProcessor` reads CSS in three places, and the offline rewrite follows the same passes as the crawl. In a stylesheet, in the text of a `<style>` element and in the value of a `style` attribute (`html_processor::inline_css` finds the last two; an attribute value written with `&` is decoded by `decode_style_attribute`, and `offset_as_written` maps a URL back to where it is written) every `url()` outside CSS comments and strings is a file the browser loads, with or without a known extension. In the rest of a page (script, prose, comments, inert `<template>` content, and a `<style>` inside inline `<svg>`/`<math>` whose text holds `&`) only a `url()` with an image, font or CSS extension is read, as a capture, and the `HtmlProcessor` drops its own `url()` hits inside the page's CSS. The export writes a URL back into a decoded attribute only where the written span decodes to it (`url_as_written`), escaped for the attribute. Known limits are in `docs/GUI-BACKLOG.md`, item 20.
+
 ### Concurrency Model
 
 The crawler uses tokio for async I/O with a semaphore-based worker pool (`options.workers`). Shared state uses:
@@ -216,7 +218,7 @@ Use [Conventional Commits](https://www.conventionalcommits.org/): `feat:`, `fix:
 ### Releasing a New Version
 
 1. Update version in `Cargo.toml` (`version = "X.Y.Z"`)
-2. Update version in `src/version.rs` (`pub const CODE: &str = "X.Y.Z.YYYYMMDD";`)
+2. Update version in `src/version.rs` (`pub const CODE: &str = "X.Y.Z.YYYYMMDD";`) and set `CHROME_MAJOR` there to the current stable Chrome major version (the default desktop User-Agent and the GUI's link checks send it)
 3. Run `cargo check` so that `Cargo.lock` is updated with the new version
 4. Commit all three files (`Cargo.toml`, `src/version.rs`, `Cargo.lock`): `git commit -m "chore: bump version to X.Y.Z"`
 5. Tag and push: `git tag vX.Y.Z && git push && git push --tags`

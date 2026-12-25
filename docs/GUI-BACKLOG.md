@@ -101,24 +101,23 @@ crawler as it is. Each entry says what the GUI does instead today.
     a race that could queue a URL twice, and the `<a href>` pattern matching other tags whose
     name starts with "a".
 
-17. **Link defects left in the crawler** (seen while fixing 16 and 18, not fixed). All but the
-    last concern the offline and Markdown exports:
-    - `utils::is_href_for_requestable_resource` and `RE_NON_HTTP_SCHEME` in the HTML processor
-      still accept letters and digits only in a scheme; they are used by the offline export,
-      which may rewrite an `android-app://` link as a file.
-    - `base_processor::convert_url_to_relative` does not trim whitespace, so the exports may not
-      match `href=" /x"` with the crawled `/x` (not verified).
-    - `RE_CSS_URL_OFFLINE` cannot start a URL with whitespace, so `url(" /x.png")` and
-      `url("/x.png ")` are crawled but stay absolute paths in the exported files (seen in an
-      export, for inline `<style>`, `style=` and an external stylesheet).
-    - A stylesheet `url()` target without a file extension is stored and linked with an `.html`
-      extension (`url(/img/pattern)` becomes `img/pattern.html`): the link resolves, the file
-      name is wrong. `offline_url_converter` guesses an image extension only for `src`/`srcset`.
-    - The `queue + visited` limit checks are not atomic, so the URL limits are approximate.
+17. **Link defects in the offline and Markdown exports** (seen while fixing 16 and 18). *Done in
+    the crawler:*
+    - A link with a non-http scheme that has a hyphen, plus sign, dot or digit
+      (`android-app://…`) stays as written in the exports (`utils::url_scheme`,
+      `has_non_http_scheme`); `href="1:x"` is a relative path and is requested as `/1:x`.
+    - `href=" /x"` is rewritten to the stored file (`convert_url_to_relative` trims ASCII
+      whitespace after decoding).
+    - The offline export rewrites the `url()` references the crawl found, so `url(" /x.png")`
+      and `url("/x.png ")` lead to the stored file; a `url()` in a CSS comment or string stays
+      as written.
+    - A stylesheet `url()` target without a file extension that was stored as an image is linked
+      to that file (`img/pattern.jpg`, not `img/pattern.html`).
+    - `href = "…"` with whitespace around `=` is found (links, scripts, stylesheets, fonts,
+      media, `imagesrcset`).
 
-    *Done:* `href = "…"` with whitespace around `=` is found (links, scripts, stylesheets,
-    fonts, media, `imagesrcset`); `url(" /x.png")` in an inline `<style>` was already found
-    since 16.
+    *Left:* the `queue + visited` limit checks are not atomic, so the URL limits are approximate
+    (see 14); the other export defects found since are listed under 20.
 
 18. **Broken links the crawler did not report.** *Done in the crawler; the second one also in
     the GUI.*
@@ -137,10 +136,15 @@ crawler as it is. Each entry says what the GUI does instead today.
       requested (`url(bg/pattern)`, `url(/img?id=3)`, `x.cur`), except `data:`, `#fragment`,
       other schemes, the invalid `url(var(--x))` and the `url()` of an `@namespace` rule; one
       without an image, font or `.css` extension counts as an image for `--disable-images`.
-      *Left:* in HTML (inline `<style>`, `style=`) only a `url()` with an image, font or `.css`
-      extension is requested, because the same pattern also matches script and text there
-      (`new URL(location.href)`); telling the two apart needs the style blocks to be cut out of
-      the page first.
+    - *The CSS of a page.* The text of each `<style>` element and the value of each `style`
+      attribute is read as CSS (`html_processor::inline_css`): every `url()` in it is requested,
+      also one without a known extension, and one inside a CSS comment or string is not. The
+      rest of the page (script, prose, comments, `<textarea>`, inert `<template>` content) keeps
+      the old rule: only a `url()` with an image, font or `.css` extension.
+      *Left:* a `<style>` inside inline `<svg>`/`<math>` whose text holds `&` is read like the
+      rest of the page (a browser decodes its character references; an extensionless `url()`
+      there is not requested); an extensionless `url()` written with a backslash is not requested
+      from the CSS of a page; see 20 for the limits of the scanner.
 
 19. **HTML character references in a URL attribute.** *Done in the crawler.* Only `&amp;` and
     `&#38;` were decoded in a found URL, so `href="caf&eacute;.html"` was a false 404,
@@ -152,17 +156,25 @@ crawler as it is. Each entry says what the GUI does instead today.
     is no reference), before the URL is judged (`mailto&#58;x` is a mailto link) and
     normalized. The offline export rewrites such a link to the stored file. Stylesheet and
     script text is not HTML: there only the ampersand is decoded, as before.
-    *Left:* a `url()` in an inline `style="…"` attribute is found by the stylesheet pattern
-    and so decoded like stylesheet text (`url(&quot;/a.png&quot;)` is not read as a browser
-    reads it); `normalize_url` still drops a quote or `&` at the end of a URL, so
-    `?q=&quot;x&quot;` would be requested as `?q="x` (from the code, not seen in a crawl).
+    The value of a `style` attribute is decoded the same way before its `url()` references are
+    read (`url(&quot;/a.png&quot;)` is `/a.png`), and the offline export puts the rewritten URL
+    back escaped for the attribute. A quote or `&` at the end of an attribute URL is kept
+    (`?q=&quot;x&quot;` is requested with both quotes). In CSS text, which has no character
+    references, a URL that holds `&#` is requested up to its `#`, as a browser does.
+    *Left:* a `style` attribute whose only `(` is written as a reference (`url&#40;/a.png)`) is
+    not read; an attribute URL whose decoded text holds `&#` (`href="/p?x=1&amp;#frag"`) is
+    dropped without a trace (a browser requests `/p?x=1&`).
 
 ## Requests
 
-7. **Default User-Agent.** The desktop default is `Chrome/<two-digit year>.0.0.0` (currently
-   `Chrome/26`). Some hosts close the connection for such an old version: a default crawl of
-   one WordPress site ended with "no pages crawled" (status -4), while `Chrome/142` worked.
-   *Today:* the GUI's "No pages crawled" message suggests setting `--user-agent`.
+7. **Default User-Agent.** *Done in the crawler and the GUI.* The desktop default was
+   `Chrome/<two-digit year>.0.0.0` (`Chrome/26`), and some hosts close the connection for such
+   an old version (a default crawl of one WordPress site ended with "no pages crawled", status
+   -4). It now carries `version::CHROME_MAJOR` (`Chrome/159.0.0.0`), which is set by hand at
+   each release; the GUI's own link checks send the same string.
+   *Left:* the tablet and mobile defaults still name browsers from 2020/2021; no `Sec-CH-UA`
+   headers are sent; the GUI's link check and link-text fetch ignore `--device`; the HTML report
+   shows a custom User-Agent that ends in a slash with spaces.
 
 8. **`Crawl-delay` in robots.txt** is not honoured.
    *Today:* the user lowers `--max-reqs-per-sec` by hand.
@@ -173,17 +185,16 @@ crawler as it is. Each entry says what the GUI does instead today.
    failures without any answer would end that.
    *Today:* the app does this only for its own requests (the external link check and retries).
 
-9. **The HTTP cache key and the `Origin` header.** `Origin` is part of the cache key. The crawler
-   sends it with a non-image URL found on a page only when that page is already recorded in
-   `Status` at that moment (`get_origin_header_value_by_source_uq_id`), so the same URL of the same
-   crawl is requested with or without it depending on timing, and a start URL never has it. One URL
-   therefore has up to two cache entries, and which one a crawl reads or writes is not
-   deterministic: a repeated crawl misses entries the earlier one wrote, or reuses a stored 404
-   although a newer answer is stored under the other key. A key without `Origin` (or a header that
-   does not depend on timing) would fix both.
-   *Today:* a retry refreshes the entry without `Origin`: a later crawl always sees a retried image
-   or start page; for a page found as a link it may see the retried answer, request the page again,
-   or reuse its own stored 404 or 403 for the cache's lifetime (GUI-SPEC §4.9).
+9. **The HTTP cache key and the `Origin` header.** *Done in the crawler.* `Origin` was part of
+   the cache key although the crawler sends it depending on timing (only when the referring page
+   is already recorded in `Status`), so one URL had up to two entries and a repeated crawl could
+   miss an entry or reuse a stale 404. The key no longer holds `Origin`: a URL has one entry, and
+   a later crawl reads the answer a retry stored (GUI-SPEC §4.9). Entries written by earlier
+   versions with an `Origin` are not found again and expire.
+   *Left:* the `Origin` header itself is still sent by timing, and an answer that varies by
+   `Origin` is stored once; `is_url_cached` is true for a stored 429/5xx or failed entry, which
+   is requested again, so the rate-limit delay is skipped for it; stored 501 and 504 answers are
+   reused (the Setup tooltip says no 5xx is); a cache file never gets its extension suffix.
 
 10. **A remote browser and a fetch service for sites that turn the crawler away.** The crawler
     fetches directly or through a Chromium it launches itself (`Browser::launch`); `--proxy` takes
@@ -205,19 +216,94 @@ crawler as it is. Each entry says what the GUI does instead today.
 ## Project
 
 11. **Tests on Windows.** *Done:* the tests that keep a config file out of a run pass `NUL` on
-   Windows and `/dev/null` elsewhere, so root `cargo test` runs there.
-   *Left:* two tests (`brotli_response_keeps_content_encoding_and_passes_the_brotli_check`,
-   `http_cache_hit_keeps_content_encoding_and_decoded_size`) fail on a machine whose security
-   software rewrites HTTP responses to a browser-like User-Agent (it removes `Content-Encoding`
-   and `Content-Length`, also on 127.0.0.1); a non-browser `--user-agent` in those two tests
-   would make them independent of it. `cargo clippy --tests -- -D warnings` reports about 24
-   errors in test code (not part of CI's checks).
+   Windows and `/dev/null` elsewhere, so root `cargo test` runs there. The two tests that check
+   `Content-Encoding` send a non-browser User-Agent, so they also pass on a machine whose
+   security software rewrites HTTP responses to a browser. `cargo clippy --tests -- -D warnings`
+   is clean, with and without default features.
+   *Left:* CI and the pre-commit hook run clippy without `--tests`. The GUI test
+   `core_link_check::each_link_is_requested_once_and_nothing_the_page_references` fails now and
+   then under load.
 
-12. **`wizard::presets` is private.** `pub mod presets;` would let the GUI import the presets.
-   *Today:* the GUI compiles `src/wizard/presets.rs` by path.
+12. **`wizard::presets` is public.** *Done.* The GUI imports the presets from the crawler
+   library (`siteone_crawler::wizard::presets`) instead of compiling the file by path; the
+   preset tests run in the crawler only.
 
-13. **JSON output documentation.** `docs/JSON-OUTPUT.md` names the category code
-    `bestPractices`; the output has `best-practices`. The summary status `NOTICE` is not listed.
+13. **JSON output documentation.** *Done.* `docs/JSON-OUTPUT.md` has the category code
+    `best-practices` and the summary status `NOTICE`.
+    *Left:* its `text` examples are not real output; `overall.code`/`name` and a deduction's
+    `fix` are not documented; `docs/TEXT-OUTPUT.md` has the icon labels INFO and NOTICE swapped.
+
+## Found in review
+
+20. **Defects found by the reviews of 7–19** (reproduced on local pages, most of them against
+    Chromium; none fixed, and all but those under *Reading the CSS of a page* are older than
+    that work).
+
+    *Requests that leave the site or are never made:*
+    - A URL written with a backslash (`\/host/x`, `/\host/x`, `url(\/img\/x.jpg)` in inline JSON)
+      passes the allowed-host check as a path and is then resolved to another host: the request
+      leaves the site without any `--allowed-domain-*` option. The check should read the
+      resolved URL.
+    - `srcset` candidates after a bare comma or a comma and a line break are neither crawled
+      nor rewritten.
+    - A URL attribute is cut at the first quote of the other kind: `href="/o'c.css"` is
+      requested as `/o`.
+    - `<iframe src>`, SVG `<image href>` and SVG `<script href>` are not requested, and the
+      offline export links them to files it never stored.
+    - `image-set("x.png" 1x)` without `url()` is not read; a `url(` left open at the end of a
+      `style` attribute is not requested; `http:x` (a relative path on an http page) is never
+      requested.
+    - `--browser`: the content of a declarative shadow root is missing from the serialized DOM,
+      so its references are not crawled and the exported page loses it.
+
+    *Requests a browser does not make:*
+    - A `url()` with a known extension in script strings, prose, data attributes, code samples,
+      HTML comments (`--ignore-html-comments` does not apply to `url()`), a `<textarea>`, a
+      `<style type="text/plain">` or an inert `<template>` is requested, and a missing one is
+      reported as 404. Written with `&quot;` there, it is requested as `/&quot;/x.png&quot;`.
+    - Invalid `url()` forms (`url(/a b.png)` unquoted, `url (`, `myurl(`), an `@import` after
+      other rules, `@namespace url(x.png)` with a known extension or after a byte order mark or
+      `<!--`, and `java<LF>script:` (a line break inside the scheme) are requested;
+      `https:/host/x` with one slash is requested from a host no option allowed.
+    - `j.src='/gtm.js?id='+i+dl` in a script is requested as `/gtm.js?id=`.
+    - `--disable-styles` still requests the `url()` of `<style>` elements and `style`
+      attributes.
+
+    *Reading the CSS of a page* (`inline_css`, since 18):
+    - The scanner follows `<svg>`/`<math>` only to their end tags: no breakout at an HTML tag
+      after an unclosed `<svg>`, `<foreignObject>`/`<desc>`/`<title>` content counts as foreign,
+      a `<script>` inside `<svg>` is read as raw text; `<noscript>` is read as markup;
+      `shadowrootmode` counts with any value.
+    - The kind of an extensionless `url()` for `--disable-*`: an `@import` or `@font-face`
+      target without an extension counts as an image.
+    - A quoted `url()` that holds a parenthesis or the other quote is not found; CSS escapes in
+      a `url()` are not decoded.
+    - `--link-details`: a URL that stands in the page's CSS and again in script or prose gets
+      the later position in `results` (the `links` row has the first).
+    - Speed: a page that holds `url` or `&#` anywhere is searched for its CSS once by each
+      processor (0.04 s for a 6.5 MB page in a release build; 0.3 s for 80,000 `style`
+      attributes quoted with `&#39;`).
+
+    *Offline export:*
+    - A quoted `url()` with a space (`url("/img/my photo.jpg")`) is requested and stored, but
+      not rewritten; a `%27` in a `url()` is written back as a bare apostrophe; a CSS `url()`
+      that holds `&#` is stored but not linked.
+    - A script call named `url(…)` whose argument names a stored file is rewritten like a CSS
+      `url()` (`go(url(items))` can become a syntax error).
+    - `<a href>` to an extensionless image is exported as `.html` while the file is stored as
+      `.jpg`; an extensionless SVG is stored as `.jpg`; a redirect to an extensionless image with
+      `--force-relative-urls`; an absolute own-origin `url()` on a non-default port misses the
+      stored-file lookup; `<link rel=icon>` with whitespace around `href` is not crawled; a
+      non-http link that names the site's `host:port` loses the port; a link written
+      `HTTP://host/…` is crawled but mangled in the export; the URL of an `@namespace` rule on
+      the crawled host is rewritten.
+
+    *Other:*
+    - A page nested about 10,000 elements deep overflows the stack in
+      `BestPractice::find_max_depth` (seen in a debug build).
+    - `Cargo.toml` says 2.6.1 while `src/version.rs` has 2.7.0-dev, and `version.rs` has mixed
+      line endings; `ParsedUrl::is_origin_required` and
+      `Crawler::remove_avif_and_webp_support_from_accept_header` are unused.
 
 ## GUI features not built
 
