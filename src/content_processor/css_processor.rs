@@ -599,6 +599,21 @@ mod tests {
     }
 
     #[test]
+    fn css_inside_a_template_keeps_the_extension_filter() {
+        // Nothing in a <template> is loaded until a script uses it, and a placeholder in it is
+        // no URL: its text is read like script and other text
+        let processor = CssProcessor::new(make_config());
+        let html = "<template><style>a{background:url(/tpl/style-noext)} b{background:url(/tpl/style.png)}</style>\
+                    <div style=\"background:url(__IMG__)\"></div><div style=\"background:url(/tpl/attr.png)\"></div>\
+                    </template><div style=\"background:url(/live/attr-noext)\"></div>";
+        let page = ParsedUrl::parse("https://example.com/", None);
+        assert_eq!(
+            sorted_urls(processor.find_urls_for_content_type(html, ContentTypeId::Html, &page)),
+            ["/live/attr-noext", "/tpl/attr.png", "/tpl/style.png"]
+        );
+    }
+
+    #[test]
     fn a_style_attribute_is_read_from_its_decoded_value() {
         let processor = CssProcessor::new(make_config());
         // The HTML parser decodes the character references of the value once, then it is CSS

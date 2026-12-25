@@ -64,10 +64,10 @@ static RE_TAG_ATTRIBUTE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r#"([\s/]*)([^\s/>=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>][^\s>]*))?)?"#).unwrap());
 
 /// The start of a comment, or a start tag: 1 = tag name, 2 = its attributes, read like those of
-/// `RE_IMG_OR_SOURCE_TAG`.
+/// `RE_IMG_OR_SOURCE_TAG`. Or the end tag of an element that `inline_css` keeps track of: 3 = its name.
 static RE_COMMENT_OR_START_TAG: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
-        r#"(?is)<!--|<([a-z][^\s/>]*)((?:[\s/](?:[\s/]|[^\s/>=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>][^\s>]*)?)?)*)?)>"#,
+        r#"(?is)<!--|<([a-z][^\s/>]*)((?:[\s/](?:[\s/]|[^\s/>=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>][^\s>]*)?)?)*)?)>|</(svg|math|template)[\s/>]"#,
     )
     .unwrap()
 });
@@ -1161,40 +1161,68 @@ pub(crate) struct InlineCss {
 /// The CSS of the page `html`, in order. The page is read from start to end as the browser reads
 /// it, so a `<style>` or a `style` attribute that is only text is not CSS: one in a comment, in a
 /// script string, in a `<textarea>` or `<title>`, or in an attribute value. Neither is a `<style>`
-/// with a `type` other than `text/css`. Of the `style` attributes only those with a `(` are
-/// returned: the others cannot hold a `url()`.
+/// with a `type` other than `text/css`. Nor is anything inside a `<template>`, whose content is
+/// not part of the page, unless it is a declarative shadow root (`shadowrootmode`). Of the
+/// `style` attributes only those with a `(` are returned: the others cannot hold a `url()`.
 pub(crate) fn inline_css(html: &str) -> Vec<InlineCss> {
     let mut css = Vec::new();
     let mut position = 0;
+    // How many `<svg>`/`<math>` and how many inert `<template>` elements are open
+    let mut foreign = 0usize;
+    let mut templates = 0usize;
     while let Some(tag) = RE_COMMENT_OR_START_TAG.captures_at(html, position) {
         position = tag.get(0).map_or(html.len(), |m| m.end());
         let Some(name) = tag.get(1) else {
+            if let Some(end_tag) = tag.get(3) {
+                let open = if end_tag.as_str().eq_ignore_ascii_case("template") {
+                    &mut templates
+                } else {
+                    &mut foreign
+                };
+                *open = open.saturating_sub(1);
+                continue;
+            }
             // A comment runs to its `-->`, which may share the dashes of `<!--` (`<!-->`)
             let dashes = position - 2;
             position = html[dashes..].find("-->").map_or(html.len(), |end| dashes + end + 3);
             continue;
         };
-        if let Some(attributes) = tag.get(2)
-            && let Some(value) = style_attribute_value(attributes.as_str())
+        let name = name.as_str();
+        let attributes = tag.get(2).map_or(position..position, |m| m.range());
+        if templates == 0
+            && let Some(value) = style_attribute_value(&html[attributes.clone()])
         {
             css.push(InlineCss {
-                range: attributes.start() + value.start..attributes.start() + value.end,
+                range: attributes.start + value.start..attributes.start + value.end,
                 is_attribute: true,
             });
         }
-        let Some(name) = RAW_TEXT_ELEMENTS
-            .iter()
-            .find(|raw| name.as_str().eq_ignore_ascii_case(raw))
-        else {
+        let attributes = &html[attributes];
+        if name.eq_ignore_ascii_case("svg") || name.eq_ignore_ascii_case("math") {
+            // `<svg/>` is an element without content
+            foreign += usize::from(!is_self_closing(attributes));
+        } else if name.eq_ignore_ascii_case("template") && (templates > 0 || !has_shadowrootmode(attributes)) {
+            templates += 1;
+        }
+        let Some(name) = RAW_TEXT_ELEMENTS.iter().find(|raw| name.eq_ignore_ascii_case(raw)) else {
             continue;
         };
+        // In inline SVG and MathML `<style/>` is an element without content; in HTML the slash
+        // means nothing and the text follows
+        if foreign > 0 && is_self_closing(attributes) {
+            continue;
+        }
         // The text of such an element runs to its end tag, whatever it holds
-        let end = html[position..]
-            .match_indices("</")
-            .map(|(at, _)| position + at)
-            .find(|at| starts_with_tag(&html[at + 2..], name))
-            .unwrap_or(html.len());
-        if *name == "style" && is_css_type(tag.get(2).map_or("", |m| m.as_str())) {
+        let end = if *name == "script" {
+            script_text_end(html, position)
+        } else {
+            html[position..]
+                .match_indices("</")
+                .map(|(at, _)| position + at)
+                .find(|at| starts_with_tag(&html[at + 2..], name))
+                .unwrap_or(html.len())
+        };
+        if *name == "style" && templates == 0 && is_css_type(attributes) {
             css.push(InlineCss {
                 range: position..end,
                 is_attribute: false,
@@ -1203,6 +1231,65 @@ pub(crate) fn inline_css(html: &str) -> Vec<InlineCss> {
         position = end;
     }
     css
+}
+
+/// Where the text of a `<script>` that starts at `start` ends: at the `</script` that ends the
+/// element for the HTML tokenizer. After `<!--`, a `<script` and the `</script` that follows it
+/// are text (`document.write('<script src="x"></script>')` in a script hidden from old browsers);
+/// `-->` ends that. Without an end tag the text runs to the end of the page.
+fn script_text_end(html: &str, start: usize) -> usize {
+    #[derive(PartialEq)]
+    enum Text {
+        Script,
+        Escaped,
+        DoubleEscaped,
+    }
+    let mut text = Text::Script;
+    let mut at = start;
+    while let Some(tag) = html[at..].find('<').map(|found| at + found) {
+        if text != Text::Script && html[at..tag].contains("-->") {
+            text = Text::Script;
+        }
+        let rest = &html[tag + 1..];
+        if text == Text::Script && rest.starts_with("!--") {
+            text = Text::Escaped;
+            // Its `-->` may share the dashes of `<!--` (`<!-->`)
+            at = tag + 2;
+            continue;
+        }
+        if rest
+            .strip_prefix('/')
+            .is_some_and(|rest| starts_with_tag(rest, "script"))
+        {
+            if text != Text::DoubleEscaped {
+                return tag;
+            }
+            text = Text::Escaped;
+        } else if text == Text::Escaped && starts_with_tag(rest, "script") {
+            text = Text::DoubleEscaped;
+        }
+        at = tag + 1;
+    }
+    html.len()
+}
+
+/// Whether these attributes of a start tag end with the slash of `<x/>`, which is not the end of
+/// an unquoted value (`<x a=b/>`).
+fn is_self_closing(attributes: &str) -> bool {
+    attributes.ends_with('/')
+        && RE_TAG_ATTRIBUTE
+            .captures_iter(attributes)
+            .last()
+            .and_then(|attribute| attribute.get(5))
+            .is_none_or(|unquoted| unquoted.end() < attributes.len())
+}
+
+/// Whether a `<template>` with these attributes is a declarative shadow root, whose content the
+/// browser attaches to the page.
+fn has_shadowrootmode(attributes: &str) -> bool {
+    RE_TAG_ATTRIBUTE
+        .captures_iter(attributes)
+        .any(|attribute| attribute[2].eq_ignore_ascii_case("shadowrootmode"))
 }
 
 /// Where the value of the `style` attribute is in these attributes of a start tag, when it holds
@@ -1780,6 +1867,102 @@ mod tests {
                 ("background:url(&quot;/d&quot;)", true),
                 ("background:url(/e)", true),
                 ("a{background:url(/f)}", false),
+            ]
+        );
+    }
+
+    fn inline_css_parts(html: &str) -> Vec<&str> {
+        inline_css(html).iter().map(|part| &html[part.range.clone()]).collect()
+    }
+
+    #[test]
+    fn a_self_closing_tag_in_inline_svg_or_mathml_has_no_content() {
+        let html = concat!(
+            "<svg><style/><title/><script href=\"x\"/><rect style=\"fill:url(#g)\"/></svg>\r\n",
+            "<script>var n = \"url(/in-script)\";</script><p>Prose url(/in-prose).</p>\r\n",
+            "<style>a{background:url(/after-svg)}</style>\r\n",
+            "<MATH><style /></Math ><div style=\"background:url(/after-math)\"></div>\r\n",
+            // Text of a style element is CSS in SVG too, and `x/` is an unquoted value
+            "<svg><style>b{fill:url(/svg-style)}</style><style media=x/>c{fill:url(/unquoted-value)}</style></svg>\r\n",
+            "<svg><svg><style/></svg><textarea/></svg><style>d{background:url(/after-nested)}</style>\r\n",
+            // `<svg/>` opens nothing, and in HTML the slash of a start tag means nothing
+            "<svg/><style/>e{background:url(/after-empty-svg)}</style>\r\n",
+            "<script src=\"x.js\"/>var s = \"<style>f{background:url(/in-html-script)}</style>\";</script>\r\n",
+            "<style>g{background:url(/last)}</style>",
+        );
+        assert_eq!(
+            inline_css_parts(html),
+            [
+                "fill:url(#g)",
+                "a{background:url(/after-svg)}",
+                "background:url(/after-math)",
+                "b{fill:url(/svg-style)}",
+                "c{fill:url(/unquoted-value)}",
+                "d{background:url(/after-nested)}",
+                "e{background:url(/after-empty-svg)}",
+                "g{background:url(/last)}",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_script_that_writes_a_script_after_a_comment_start_ends_as_the_browser_ends_it() {
+        let html = concat!(
+            // After `<!--` a `<script` is closed by the next `</script`, which does not end the element
+            "<script><!--\r\ndocument.write('<script src=\"/dw.js\"></script>');\r\n",
+            "var s = '<style>a{background:url(/in-script)}</style><div style=\"background:url(/in-script-attr)\"></div>';\r\n",
+            "//--></script>\r\n",
+            "<style>b{background:url(/after-script)}</style>\r\n",
+            "<script><!-- <script></script><SCRIPT\r\n></script> '<style>c{background:url(/in-second)}</style>' </script>\r\n",
+            "<style>d{background:url(/after-second)}</style>\r\n",
+            // `-->` ends all of it: the next end tag ends the element
+            "<script><!-- <script> --> var t = 1;</script><style>e{background:url(/after-comment-end)}</style>\r\n",
+            "<script><!--><script></script><style>f{background:url(/after-empty-comment)}</style>\r\n",
+            // No `<script` after `<!--`: the first end tag ends the element
+            "<script><!-- var c = 1;</script><style>g{background:url(/after-comment-start)}</style>\r\n",
+            "<script><!-- <scripts> <script-x> </script><style>h{background:url(/after-other-names)}</style>\r\n",
+            "<script>var a = '<script>';</script><style>i{background:url(/without-comment)}</style>",
+        );
+        assert_eq!(
+            inline_css_parts(html),
+            [
+                "b{background:url(/after-script)}",
+                "d{background:url(/after-second)}",
+                "e{background:url(/after-comment-end)}",
+                "f{background:url(/after-empty-comment)}",
+                "g{background:url(/after-comment-start)}",
+                "h{background:url(/after-other-names)}",
+                "i{background:url(/without-comment)}",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_content_of_a_template_is_not_css_of_the_page() {
+        let html = concat!(
+            "<template><style>a{background:url(/tpl-style)}</style><div style=\"background:url(/tpl-attr)\"></div>",
+            "<template><p style=\"background:url(/nested-attr)\"></p></template>",
+            "<p style=\"background:url(/after-nested)\"></p></template>\r\n",
+            "<div style=\"background:url(/after-template)\"></div>\r\n",
+            // Declarative shadow DOM is attached to its host: the browser loads its CSS
+            "<div><template shadowrootmode=\"open\"><style>b{background:url(/shadow-style)}</style>",
+            "<p style=\"background:url(/shadow-attr)\"></p></template></div>\r\n",
+            // The template element itself is in the page
+            "<TEMPLATE id=t style=\"background:url(/own-attr)\"><style>c{background:url(/upper)}</style></TEMPLATE >\r\n",
+            "<template><template shadowrootmode=open></template><p style=\"background:url(/after-shadow-in-inert)\"></p>",
+            "<script>var s = \"</template>\";</script><style>d{background:url(/after-script)}</style></template>\r\n",
+            "<noscript><div style=\"background:url(/noscript-attr)\"></div></noscript>\r\n",
+            "</template><style>e{background:url(/last)}</style>",
+        );
+        assert_eq!(
+            inline_css_parts(html),
+            [
+                "background:url(/after-template)",
+                "b{background:url(/shadow-style)}",
+                "background:url(/shadow-attr)",
+                "background:url(/own-attr)",
+                "background:url(/noscript-attr)",
+                "e{background:url(/last)}",
             ]
         );
     }
