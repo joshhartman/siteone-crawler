@@ -3,6 +3,8 @@
 //
 // Extracts URLs from CSS url() and @import, and converts for offline use.
 
+use std::ops::Range;
+
 use once_cell::sync::Lazy;
 use regex::Regex;
 
@@ -25,6 +27,63 @@ static RE_IS_CSS: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)\.css(\?.*|#.*)?$"
 
 static RE_CSS_URL_OFFLINE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r#"(?i)url\((['"]?)((?:[^'")\s]|\([^)]*\))+)['"]?\)"#).unwrap());
+
+/// The comments (`/* … */`) and strings (`"…"`, `'…'`) of CSS text as byte ranges, in order: a
+/// `url(` that starts in one of them is text, not a file the browser loads. A comment without an
+/// end runs to the end of the text; a string ends at its closing quote or before a line break. A
+/// character after a backslash starts nothing, and neither does anything inside an unquoted
+/// `url(…)`: `url(/a/*b.png)` is a URL.
+fn css_comments_and_strings(css: &str) -> Vec<Range<usize>> {
+    let bytes = css.as_bytes();
+    let mut ranges = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\\' => at += 2,
+            b'/' if bytes.get(at + 1) == Some(&b'*') => {
+                let end = css[at + 2..].find("*/").map_or(bytes.len(), |end| at + 2 + end + 2);
+                ranges.push(at..end);
+                at = end;
+            }
+            quote @ (b'"' | b'\'') => {
+                let mut end = at + 1;
+                while end < bytes.len() && bytes[end] != quote && !matches!(bytes[end], b'\n' | b'\r' | b'\x0C') {
+                    // A backslash takes the next character with it, also a line break
+                    end += match &bytes[end..] {
+                        [b'\\', b'\r', b'\n', ..] => 3,
+                        [b'\\', ..] => 2,
+                        _ => 1,
+                    };
+                }
+                // With the closing quote, when there is one
+                let end = bytes.len().min(end + usize::from(bytes.get(end) == Some(&quote)));
+                ranges.push(at..end);
+                at = end;
+            }
+            b'u' | b'U'
+                if bytes[at..]
+                    .get(..4)
+                    .is_some_and(|token| token.eq_ignore_ascii_case(b"url("))
+                    && !at.checked_sub(1).is_some_and(|before| {
+                        bytes[before].is_ascii_alphanumeric() || matches!(bytes[before], b'-' | b'_')
+                    }) =>
+            {
+                at += 4;
+                while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
+                    at += 1;
+                }
+                // `url("…")` goes on with its string; an unquoted URL runs to its `)`
+                if !matches!(bytes.get(at), Some(b'"' | b'\'')) {
+                    while at < bytes.len() && bytes[at] != b')' {
+                        at += if bytes[at] == b'\\' { 2 } else { 1 };
+                    }
+                }
+            }
+            _ => at += 1,
+        }
+    }
+    ranges
+}
 
 pub struct CssProcessor {
     config: ProcessorConfig,
@@ -56,14 +115,30 @@ impl CssProcessor {
     }
 
     /// The `url()` references of `content`. In a stylesheet (`every_url`) each one is a file the
-    /// browser loads; one without an image, font or CSS extension counts as an image. In HTML,
-    /// where the pattern also matches script and text, only those with such an extension are kept.
+    /// browser loads, unless it is inside a comment or a string; one without an image, font or CSS
+    /// extension counts as an image. In HTML, where the pattern also matches script and text, only
+    /// those with such an extension are kept.
     fn find_css_urls(&self, content: &str, source_url: &ParsedUrl, every_url: bool) -> Option<FoundUrls> {
         let source_url_str = source_url.get_full_url(true, false);
+        let not_css = if every_url {
+            css_comments_and_strings(content)
+        } else {
+            Vec::new()
+        };
 
         // Find all url() references in CSS
         let mut found_urls = FoundUrls::new();
-        for caps in RE_CSS_URL.captures_iter(content) {
+        let mut position = 0;
+        while let Some(caps) = RE_CSS_URL.captures_at(content, position) {
+            let Some(whole) = caps.get(0) else { break };
+            position = whole.end();
+            // A match that starts in a comment or a string may run past its end and take a real
+            // `url()` with it: the search goes on right after the comment or string.
+            let next = not_css.partition_point(|range| range.end <= whole.start());
+            if let Some(range) = not_css.get(next).filter(|range| range.start <= whole.start()) {
+                position = range.end;
+                continue;
+            }
             if let Some(m) = caps.get(1) {
                 // `url( x )` and `url(" x ")`: the whitespace around the URL is not part of it
                 let url = m.as_str().trim_matches(|c: char| c.is_ascii_whitespace());
@@ -267,6 +342,107 @@ mod tests {
         let mut urls: Vec<&str> = found.get_urls().values().map(|u| u.url.as_str()).collect();
         urls.sort();
         assert_eq!(urls, ["/fonts/c.woff2", "/fonts/d.woff", "/img/a.png", "/img/b.png"]);
+    }
+
+    #[test]
+    fn a_url_inside_a_css_comment_or_string_is_not_a_url() {
+        let processor = CssProcessor::new(make_config());
+        let css = "/* .old{background:url(/img/old.png)} */\n\
+                   a:after{content:\"url(/img/in-string.png)\"} b:after{content:'url(/img/in-single.png)'}\n\
+                   c:after{content:\"a\\\"b url(/img/after-escaped-quote.png)\"}\n\
+                   /*/ d{background:url(/img/in-slash-comment.png)} */\n\
+                   /* url( */ e{background:url(/img/after-comment.png)}\n\
+                   f:after{content:\"url(\"} g{background:url(/img/after-string.png)}\n\
+                   h{background:url(/img/live.png)}\n\
+                   /* i{background:url(/img/unterminated.png)}";
+        let source = ParsedUrl::parse("https://example.com/css/style.css", None);
+        assert_eq!(
+            sorted_urls(processor.find_urls_for_content_type(css, ContentTypeId::Stylesheet, &source)),
+            ["/img/after-comment.png", "/img/after-string.png", "/img/live.png"]
+        );
+    }
+
+    #[test]
+    fn what_only_looks_like_a_css_comment_or_string_hides_no_url() {
+        let processor = CssProcessor::new(make_config());
+        // Each line would hide its `after-…` URL up to the last comment or string of the line
+        // if the first thing on it were read as the start of a comment or of a string.
+        let css = "a{background:url(\"/img/double.png\")} b{background:url( '/img/single.png' )}\n\
+                   c{background:url(/img/a/*b.png)} d{background:url(/img/after-url.png)} /* x */\n\
+                   e{background:URL(/img/c/*d.png)} f{background:url(/img/after-upper-url.png)} /* x */\n\
+                   g{background:url(/img/it's.png)} h{background:url(/img/after-bad-url.png)} i:after{content:'x'}\n\
+                   j:after{content:\"/*\"} k{background:url(/img/after-string.png)} /* x */\n\
+                   /**/ l{background:url(/img/after-empty-comment.png)} /* x */\n\
+                   .m\\:content-\\[\\'\\'\\]:after{content:''} n{background:url(/img/after-escape.png)} o:after{content:'x'}\n\
+                   p:after{content:\"not closed\n\
+                   q{background:url(/img/after-line-break.png)} r:after{content:\"x\"}";
+        let source = ParsedUrl::parse("https://example.com/css/style.css", None);
+        assert_eq!(
+            sorted_urls(processor.find_urls_for_content_type(css, ContentTypeId::Stylesheet, &source)),
+            [
+                "/img/a/*b.png",
+                "/img/after-bad-url.png",
+                "/img/after-empty-comment.png",
+                "/img/after-escape.png",
+                "/img/after-line-break.png",
+                "/img/after-string.png",
+                "/img/after-upper-url.png",
+                "/img/after-url.png",
+                "/img/c/*d.png",
+                "/img/double.png",
+                "/img/single.png",
+            ]
+        );
+    }
+
+    #[test]
+    fn css_urls_after_a_comment_and_a_string_carry_their_offset() {
+        let processor = CssProcessor::new(make_config());
+        let css = "/* caf\u{e9} url(/img/old.png) */\r\na{background:url( '/img/a.png' )}\r\n\
+                   b:after{content:\"\u{e9} url(/img/in-string.png)\"}\r\n@import url(\"/b.css\");";
+        let source = ParsedUrl::parse("https://example.com/style.css", None);
+        let found = processor
+            .find_urls_for_content_type(css, ContentTypeId::Stylesheet, &source)
+            .unwrap();
+        for url in ["/img/a.png", "/b.css"] {
+            let found_url = found.get_urls().values().find(|u| u.url == url).unwrap();
+            assert_eq!(found_url.offset, css.find(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn comments_and_strings_of_css_text_are_found_as_byte_ranges() {
+        let css = "a{b:\"x\\\"y\"} /* c \"d\" */ e{f:url( \"g\" )} h{i:url(/j/*k)} l{m:'n\r\n o} /**/ p \
+                   /*/ q */ r{s:\"t\\\r\nu\"} \\\" v /* w";
+        let slices: Vec<&str> = css_comments_and_strings(css)
+            .into_iter()
+            .map(|range| &css[range])
+            .collect();
+        assert_eq!(
+            slices,
+            [
+                "\"x\\\"y\"",
+                "/* c \"d\" */",
+                "\"g\"",
+                "'n",
+                "/**/",
+                "/*/ q */",
+                "\"t\\\r\nu\"",
+                "/* w"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_url_inside_a_script_string_of_a_page_is_still_found() {
+        // The pass over a whole page reads script text, where a string is not a CSS string
+        let processor = CssProcessor::new(make_config());
+        let html = "<script>el.style.background = \"url(/img/hero.jpg)\";</script>";
+        let page = ParsedUrl::parse("https://example.com/", None);
+        assert_eq!(
+            sorted_urls(processor.find_urls_for_content_type(html, ContentTypeId::Html, &page)),
+            ["/img/hero.jpg"]
+        );
     }
 
     #[test]

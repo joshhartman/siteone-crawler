@@ -9778,3 +9778,67 @@ fn stylesheet_url_without_an_extension_is_requested_unless_images_are_disabled()
     assert!(requested(&server, "/style.css"), "{:#?}", server.requests());
     assert!(!requested(&server, "/missing/pattern"), "{:#?}", server.requests());
 }
+
+/// A `url()` inside a CSS comment or a CSS string is text, not a file the browser loads: a
+/// commented-out rule that points to a deleted image is not requested and not reported, while
+/// the missing image of a live rule next to it is.
+#[test]
+fn stylesheet_url_inside_a_comment_or_string_is_not_requested() {
+    let server = RecordingServer::start(vec![
+        Route {
+            path: "/",
+            headers: vec![("Content-Type", "text/html; charset=utf-8".to_string())],
+            body: br#"<html><head><title>Home</title><link rel="stylesheet" href="/style.css"></head><body>x</body></html>"#.to_vec(),
+        },
+        Route {
+            path: "/style.css",
+            headers: vec![("Content-Type", "text/css".to_string())],
+            body: b"/* .old{background:url(/img/old.png)} */\n\
+                    body:after{content:\"url(/img/in-string.png)\"}\n\
+                    body{background:url(/img/live.png)}"
+                .to_vec(),
+        },
+    ]);
+    let output = run_crawler(&[
+        NO_CONFIG_FILE,
+        &format!("--url={}", server.url()),
+        "--output=json",
+        "--analyzer-filter-regex=/Page404/",
+        "--http-cache-dir=",
+        "--output-html-report=",
+        "--output-json-file=",
+        "--output-text-file=",
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON on stdout");
+
+    let heads = server.requests();
+    let mut not_found: Vec<&str> = json["tables"]["404"]["rows"]
+        .as_array()
+        .expect("the 404 table")
+        .iter()
+        .filter_map(|row| row["url"].as_str())
+        .collect();
+    not_found.sort();
+    assert_eq!(not_found, [format!("{}img/live.png", server.url())], "{heads:#?}");
+    assert!(
+        heads.iter().any(|head| head.starts_with("GET /img/live.png ")),
+        "{heads:#?}"
+    );
+    for path in ["/img/old.png", "/img/in-string.png"] {
+        assert!(
+            !heads.iter().any(|head| head.starts_with(&format!("GET {path} "))),
+            "{path}: {heads:#?}"
+        );
+    }
+    assert_eq!(
+        heads.len(),
+        4,
+        "robots.txt, the page, the stylesheet and one image: {heads:#?}"
+    );
+}
