@@ -4386,6 +4386,77 @@ fn a_css_url_with_a_literal_character_reference_leads_to_its_exported_file() {
     }
 }
 
+/// CSS has no character references, so in `url(/img/gone.png?v=1&#38;w=2)` the `#` starts the
+/// fragment and a browser requests `/img/gone.png?v=1&`. The crawl requests exactly that from a
+/// stylesheet, a `<style>` element and the decoded value of a style attribute, and reports the
+/// missing file. A fragment written as one is cut off by the request, as before.
+#[test]
+fn a_css_url_with_a_numeric_reference_is_requested_up_to_its_hash() {
+    let server = RecordingServer::start(vec![
+        Route {
+            path: "/",
+            headers: vec![("Content-Type", "text/html; charset=utf-8".to_string())],
+            body: br##"<html><head><title>Home</title><link rel="stylesheet" href="/css/style.css">
+<style>h1{background:url(/img/gone-style.png?v=1&#38;w=2)} h2{background:url(/img/sprite.svg#icon)}
+h3{fill:url(#gradient)}</style></head>
+<body><h1>Home</h1><div style="background:url(/img/gone-attr.png?v=1&amp;#38;w=2)"></div></body></html>"##
+                .to_vec(),
+        },
+        Route {
+            path: "/css/style.css",
+            headers: vec![("Content-Type", "text/css".to_string())],
+            body: b"body{background:url(/img/gone-sheet.png?v=1&#38;w=2)} @font-face{src:url(/fonts/a.eot?#iefix)}"
+                .to_vec(),
+        },
+        Route {
+            path: "/img/sprite.svg",
+            headers: vec![("Content-Type", "image/svg+xml".to_string())],
+            body: b"<svg></svg>".to_vec(),
+        },
+    ]);
+
+    let json = run_crawler_json(&[
+        NO_CONFIG_FILE,
+        &format!("--url={}", server.url()),
+        LOCAL_ANALYZERS,
+        "--http-cache-dir=",
+        "--output=json",
+    ]);
+
+    let heads = server.requests();
+    let mut files: Vec<&str> = heads
+        .iter()
+        .filter_map(|head| head.split_whitespace().nth(1))
+        .filter(|target| target.starts_with("/img/") || target.starts_with("/fonts/"))
+        .collect();
+    files.sort();
+    assert_eq!(
+        files,
+        [
+            "/fonts/a.eot?",
+            "/img/gone-attr.png?v=1&",
+            "/img/gone-sheet.png?v=1&",
+            "/img/gone-style.png?v=1&",
+            "/img/sprite.svg",
+        ],
+        "{heads:#?}"
+    );
+    let mut missing: Vec<&str> = json["results"]
+        .as_array()
+        .expect("results")
+        .iter()
+        .filter(|row| row["status"] == "404" && row["url"].as_str().is_some_and(|url| url.contains("/img/")))
+        .filter_map(|row| row["url"].as_str()?.split_once("/img/").map(|(_, file)| file))
+        .collect();
+    missing.sort();
+    assert_eq!(
+        missing,
+        ["gone-attr.png?v=1&", "gone-sheet.png?v=1&", "gone-style.png?v=1&"],
+        "{}",
+        json["results"]
+    );
+}
+
 /// A `url()` inside a CSS comment or a CSS string is not a file: the crawl does not request it,
 /// and the offline export leaves it as written in a stylesheet, in a `<style>` element and in a
 /// style attribute. The `url()` after it leads to the stored file.

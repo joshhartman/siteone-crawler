@@ -205,7 +205,9 @@ fn normalize_url(url: &str, source_url: &str, text: UrlText) -> String {
     // be written as `&#32;`), none in CSS text, in a capture only the ampersand, as before
     let url = match text {
         UrlText::HtmlAttribute => decode_attribute_value(url),
-        UrlText::Css => Cow::Borrowed(url),
+        // `&#38;` is no reference there: its `#` starts the fragment, which is not requested.
+        // Cut off here, or the queue would take the URL for an undecoded reference and drop it.
+        UrlText::Css => Cow::Borrowed(url.find("&#").map_or(url, |at| &url[..=at])),
         UrlText::Capture => Cow::Owned(url.replace("&#38;", "&").replace("&amp;", "&")),
     };
     let url = url.trim_matches(|c: char| c.is_ascii_whitespace());
@@ -326,6 +328,27 @@ mod tests {
         // Whitespace around the URL is not part of it, and a space in it is sent as %20
         let found = FoundUrl::from_css(" /a b.png ", "https://example.com/");
         assert_eq!(found.url, "/a%20b.png");
+    }
+
+    #[test]
+    fn a_url_of_css_text_ends_before_the_hash_of_what_looks_like_a_numeric_reference() {
+        // CSS has no character references: the `#` starts the fragment, as for a browser
+        for (raw, expected) in [
+            ("/a.png?v=1&#38;w=2", "/a.png?v=1&"),
+            ("/a.png?v=1&#038;w=2&#38;x=3", "/a.png?v=1&"),
+            ("/a.png#x&#38;y", "/a.png#x&"),
+            // Any other fragment stays for the request to cut off
+            ("/sprite.svg#icon", "/sprite.svg#icon"),
+            ("/a.eot?#iefix", "/a.eot?#iefix"),
+            ("#gradient", "#gradient"),
+        ] {
+            assert_eq!(FoundUrl::from_css(raw, "https://example.com/").url, expected, "{raw}");
+        }
+        // An HTML attribute is decoded, and a capture from script keeps its handling
+        let found = FoundUrl::new("/a.png?v=1&#38;w=2", "https://example.com/", UrlSource::ImgSrc);
+        assert_eq!(found.url, "/a.png?v=1&w=2");
+        let found = FoundUrl::new("/a.png?v=1&#38;w=2&#39;", "https://example.com/", UrlSource::CssUrl);
+        assert_eq!(found.url, "/a.png?v=1&w=2&#39;");
     }
 
     #[test]
