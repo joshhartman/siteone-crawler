@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use regex::Regex;
 
 use crate::analysis::accessibility_analyzer;
+use crate::analysis::accessibility_audit_analyzer::SUPER_TABLE_ACCESSIBILITY_AUDIT;
 use crate::components::summary::item_status::ItemStatus;
 use crate::components::super_table::SuperTable;
 use crate::components::super_table_column::SuperTableColumn;
@@ -102,6 +103,7 @@ const SKIPPED_SUPER_TABLES: &[&str] = &[
     ST_CACHING_PER_DOMAIN,
     ST_CACHING_PER_DOMAIN_AND_CONTENT_TYPE,
     ST_CONTENT_PROCESSORS_STATS,
+    SUPER_TABLE_ACCESSIBILITY_AUDIT,
 ];
 
 /// Lightweight extracted info from a SuperTable (since SuperTable is not Clone)
@@ -404,6 +406,12 @@ impl<'a> HtmlReport<'a> {
             tabs.push(self.get_crawler_info_tab());
         }
 
+        if self.is_section_allowed("accessibility")
+            && let Some(tab) = self.get_accessibility_audit_tab()
+        {
+            tabs.push(tab);
+        }
+
         // Add tabs from SuperTables (analysis results)
         let super_table_tabs = self.get_super_table_tabs();
         tabs.extend(super_table_tabs);
@@ -417,6 +425,36 @@ impl<'a> HtmlReport<'a> {
         tabs
     }
 
+    /// Whether the accessibility audit takes the place of the findings from the HTML source, whose
+    /// numbers would contradict it. The score and the summary decide in the same way.
+    fn audit_replaces_accessibility_tab(&self) -> bool {
+        let stats = self.status.get_accessibility_stats();
+        stats.is_some_and(|stats| stats.deductions.is_some())
+    }
+
+    /// The accessibility audit, when it ran.
+    fn get_accessibility_audit_tab(&self) -> Option<Tab> {
+        // Asked before: both read the same locked document.
+        let name = if self.audit_replaces_accessibility_tab() {
+            "Accessibility"
+        } else {
+            "Accessibility audit"
+        };
+        self.status.with_accessibility_doc(|doc| {
+            let badges = [
+                (doc.summary.critical, BadgeColor::Red, "Critical problems"),
+                (doc.summary.serious, BadgeColor::Orange, "Serious problems"),
+                (doc.summary.reviews, BadgeColor::Blue, "To check by hand"),
+            ]
+            .into_iter()
+            .filter(|(count, _, _)| *count > 0)
+            .map(|(count, color, title)| Badge::with_title(count.to_string(), color, title))
+            .collect();
+            let order = Some(get_super_table_order(ST_ACCESSIBILITY));
+            Tab::new(name, None, doc.to_tab_html(), true, badges, order)
+        })
+    }
+
     /// Build tabs from SuperTables that are not in SKIPPED_SUPER_TABLES
     fn get_super_table_tabs(&self) -> Vec<Tab> {
         let all_infos = self.extract_all_super_table_infos();
@@ -427,6 +465,9 @@ impl<'a> HtmlReport<'a> {
 
         for info in &all_infos {
             if SKIPPED_SUPER_TABLES.contains(&info.apl_code.as_str()) {
+                continue;
+            }
+            if info.apl_code == ST_ACCESSIBILITY && self.audit_replaces_accessibility_tab() {
                 continue;
             }
 
@@ -613,6 +654,7 @@ impl<'a> HtmlReport<'a> {
             total_requests_times_p90: basic_stats.total_requests_times_p90,
             count_by_status: basic_stats.count_by_status.clone(),
             count_by_content_type: basic_stats.count_by_content_type.clone(),
+            accessibility: self.status.get_accessibility_stats(),
         };
         let scores = scorer::calculate_scores(&summary, &output_stats);
         let quality_html = build_quality_scores_html(&scores);

@@ -665,12 +665,12 @@ instead of 0.9 MB, `docs/JSON-OUTPUT.md` §5.29). A retry child never gets it (�
 
 ### 5.3 Presets (`model/presets.rs`)
 
-The eleven presets of the CLI wizard (`PRESETS` of `siteone_crawler::wizard::presets`, §3: Quick
+The twelve presets of the CLI wizard (`PRESETS` of `siteone_crawler::wizard::presets`, §3: Quick
 Audit, SEO Analysis, Performance Test, Security Check, Offline Clone, Markdown Export, Stress Test,
-Single Page, Large Site Crawl, Sitemap Generator, Custom), converted to override sets via the
-wizard's own `build_argv()`. Setup shows ten of them as cards; *Custom* (no overrides) has no
-card. Applying a preset replaces the non-AI overrides (after confirmation when the current
-configuration has unsaved changes) and keeps the URL and the AI connection.
+Single Page, Large Site Crawl, Sitemap Generator, Accessibility Audit, Custom), converted to
+override sets via the wizard's own `build_argv()`. Setup shows eleven of them as cards; *Custom* (no
+overrides) has no card. Applying a preset replaces the non-AI overrides (after confirmation when the
+current configuration has unsaved changes) and keeps the URL and the AI connection.
 
 ### 5.4 Live state (`model/events.rs`, `model/run_state.rs`)
 
@@ -799,6 +799,7 @@ as inline code.
 
 | Section | Options |
 |---|---|
+| Accessibility | `--accessibility-audit` and the choices below |
 | Scope | `--single-page`, `--max-depth`, `--max-visited-urls`, **Check external links**, **Skip cart and action links**, `--link-details` (*Record every referring page*, on: app default, §5.2), `--allowed-domain-for-crawling`, `--include-regex`, `--ignore-regex`, `--ignore-robots-txt` |
 | Speed | `--workers`, `--max-reqs-per-sec`, `--timeout`, `--device` |
 | Content | `--disable-javascript`, `--disable-styles`, `--disable-fonts`, `--disable-images`, `--disable-files` (shown as "Download: ☑ scripts ☑ styles …") |
@@ -822,6 +823,19 @@ beside it reads "add to cart, log out, …"; the tooltip names what is skipped a
 changes the site, takes seconds and checks nothing), that the crawler does not count them, and the
 patterns. The `--ignore-regex` row lists only the user's own patterns; the All options note says
 that the switch adds its patterns after them.
+
+**Accessibility** (first section). A switch turns the audit on; below it, one choice of a ready-made
+audit, with a sentence on what it checks and the laws it covers:
+
+| Choice | Sets |
+|---|---|
+| Full audit | nothing: WCAG 2.2 Level AA, pages and PDF documents |
+| ADA and EU law | `--accessibility-standard=wcag21aa` |
+| Section 508 | `--accessibility-standard=wcag20aa` |
+| PDF documents only | `--accessibility-scope=documents` |
+| Custom | shows the single choices: standard, what to check, groups of checks (`--accessibility-checks`), recommendations, keyboard and zoom checks (`--accessibility-interaction-pages`), rules to leave out (`--accessibility-ignore`) |
+
+The choice shown is the one the options match, *Custom* for any other combination.
 
 **AI panel.** *Connection*: provider, endpoint, API key (password field → credential store),
 model (editable dropdown; **Load models** fills it from `--ai-list-models`, showing the context
@@ -975,6 +989,35 @@ crawl's outcome, which does not wait for the check.
   not be retried.", the reasons behind an info icon).
   Disabled buttons name the reason on hover (a crawl running, the run's check running, another pass
   running, the configuration incomplete).
+- **Accessibility** (finished, with an accessibility report; `model/accessibility.rs`, read from the
+  `accessibility-json` artifact on a worker). Head: standard, score, the verdict in a sentence,
+  **Check all again**, **Open full report** (primary) and **Open as table** (CSV). Left: the issues
+  by kind (*Problems*, *To check by hand*, *Recommendations*), with a text filter and a chip per
+  kind. Right: the chosen issue — impact, its WCAG criteria as links to the W3C's explanations, why
+  it matters, how to fix it, how to check it, an example, the places with their pages, and the
+  documents — with **Check again** and **Copy for a ticket** (plain text). The badge counts problems.
+
+  *Check again* starts a new run that requests only the pages (or documents) of the issue, or of all
+  problems, at most 100: `--url-list` with a list in the new run folder
+  (`accessibility-recheck.txt`, for one issue `accessibility-recheck.<id>.txt`), the same
+  accessibility, browser and request options and speed limits, no other exports, and
+  `--accessibility-baseline` pointing at the shown report. The crawler sends the user name, password
+  and headers to the whole site it starts at, so it starts at a listed address whose site is not wider
+  than that of the shown run (`www.example.com` keeps them from `files.example.com`, `example.com` does
+  not), and among those at the one from which the most listed addresses get them; without such an
+  address they are left out. It keeps the profile of the shown run.
+  Its tab shows "Checked again" and the answer for what was asked, the issue or all problems: fixed,
+  fixed in part, still there, and problems that are new; what is gone everywhere is in a group *No
+  longer found*. "Fixed" in green only when every affected page and document was checked again and
+  compared and nothing is new; otherwise the line says how many were not. Such a run has no score in
+  the tab, because a few pages say nothing about the site. *Check all again* there also takes what this
+  check left out or could not reach (`comparison.unchecked` in the JSON report), so more than 100 pages
+  are checked in several steps.
+  A new audit is compared with the newest earlier one that was not stopped and whose configuration
+  covers it: not one of another list or of a single page, and not one of the documents only when pages
+  are checked too. One with a limit the new audit does not have (`--max-visited-urls`, `--max-depth`,
+  `--include-regex`, `--ignore-regex`) is used only when there is no other. With
+  `--accessibility-report-dir` set by the user, the crawler finds the report there.
 - **Findings** (finished). The summary items, grouped by severity, with severity toggles and a
   text filter.
 - **Tables** (finished). Every analysis table of the result JSON: a list (title, row count) and

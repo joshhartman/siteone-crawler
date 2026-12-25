@@ -9,9 +9,14 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use siteone_crawler::accessibility::compare::Previous;
+use siteone_crawler::accessibility::doc::{AccessibilityDoc, Input};
+use siteone_crawler::accessibility::page_audit::PageAudit;
 use siteone_crawler_gui::app::{App, ChildControl};
 use siteone_crawler_gui::backend::ansi::AnsiParser;
 use siteone_crawler_gui::backend::runner::RunMsg;
+use siteone_crawler_gui::model::accessibility::recheck_file;
+use siteone_crawler_gui::model::config::Value;
 use siteone_crawler_gui::model::console::Stream;
 use siteone_crawler_gui::model::events;
 use siteone_crawler_gui::model::history::{RecordedOutcome, RunRecord, RunSummary};
@@ -140,6 +145,7 @@ pub fn attach(app: &mut App, url: &str) -> Control {
             http_cache_dir: app.paths.http_cache_dir(),
             ai_cache_dir: app.paths.ai_cache_dir(),
             config_file: app.paths.empty_config_file(),
+            accessibility_baseline: None,
         },
     );
     let (sender, receiver) = mpsc::channel();
@@ -152,7 +158,8 @@ pub fn attach(app: &mut App, url: &str) -> Control {
         running: Arc::clone(&running),
     };
     let config = app.session.config.clone();
-    app.attach_run(Box::new(child), plan, config, now);
+    let profile = app.session.profile.clone();
+    app.attach_run(Box::new(child), plan, config, profile, now);
     Control {
         sender,
         calls,
@@ -439,6 +446,124 @@ pub fn finished_ai(app: &mut App) -> Control {
     phase(&control, "analysis", "finished", Some(1_208));
     write_outputs(&control, FIXTURE);
     control.event(r#"{"type":"runFinished","outcome":"success","exitCode":0,"ms":28132,"interrupted":false}"#);
+    control.exit(Some(0));
+    control
+}
+
+/// What the accessibility audit found on each of the four pages of [`finished_accessibility`]: a
+/// contrast problem in the shared header, and an unnamed button and a link to check on some.
+fn page_audit(page: usize) -> PageAudit {
+    let mut findings = vec![serde_json::json!({
+        "rule": "color-contrast", "outcome": "violation", "impact": "serious", "elements": 2,
+        "components": [{
+            "path": "header > nav > a.muted", "region": "header", "count": 2,
+            "contrast": {"fg": "#8a8f98", "bg": "#ffffff", "ratio": 3.24, "required": 4.5, "font": "14px"},
+            "examples": [{"selector": "header a.muted", "html": "<a class=\"muted\" href=\"/docs/\">Docs</a>"}]
+        }]
+    })];
+    if page < 2 {
+        findings.push(serde_json::json!({
+            "rule": "button-name", "outcome": "violation", "impact": "critical", "elements": 1,
+            "components": [{
+                "path": "main > button.icon", "region": "main", "count": 1,
+                "examples": [{"selector": "button.icon", "html": "<button class=\"icon\"><svg/></button>",
+                    "any": ["The button has no text.", "The button has no `aria-label`."]}]
+            }]
+        }));
+        findings.push(serde_json::json!({
+            "rule": "link-in-text-block", "outcome": "review", "impact": "serious", "elements": 1,
+            "components": [{
+                "path": "main > p > a", "region": "main", "count": 1,
+                "examples": [{"selector": "main p a", "html": "<a href=\"/faq/\">questions</a>"}]
+            }]
+        }));
+    }
+    serde_json::from_value(serde_json::json!({"title": format!("Page {page}"), "lang": "en", "findings": findings}))
+        .expect("a page audit")
+}
+
+/// A finished run with `--accessibility-audit`: the crawler's own report of [`page_audit`].
+pub fn finished_accessibility(app: &mut App) -> Control {
+    accessibility_run(app, (0..4).map(page_audit).collect(), None)
+}
+
+/// A run of *Check again* on the four pages: the button and the link are repaired, and the
+/// contrast on all but one.
+pub fn rechecked_accessibility(app: &mut App) -> Control {
+    let pages = (0..4).map(|page| (format!("{SITE}page-{page}/"), page_audit(page)));
+    let before = accessibility_report(pages.collect(), None);
+    let folder = tempfile::tempdir().expect("temp dir");
+    let file = folder.path().join("before.json");
+    std::fs::write(&file, serde_json::to_string(&before).expect("json")).expect("written");
+    let list = Value::Text(folder.path().join(recheck_file(None)).display().to_string());
+    app.session.config.values.insert("--url-list".to_string(), list);
+    let count = Value::Text("4".to_string());
+    app.session
+        .config
+        .values
+        .insert("--max-visited-urls".to_string(), count);
+    let mut audits = vec![page_audit(2)];
+    audits.resize_with(4, PageAudit::default);
+    accessibility_run(app, audits, Some(Previous::read(&file).expect("the report")))
+}
+
+fn accessibility_report(pages: Vec<(String, PageAudit)>, previous: Option<Previous>) -> AccessibilityDoc {
+    AccessibilityDoc::build(Input {
+        site: SITE.to_string(),
+        host: "crawler.siteone.io".to_string(),
+        generated_at: "2026-11-18 09:05".to_string(),
+        crawler_version: "2.6.1".to_string(),
+        selection: Default::default(),
+        pages,
+        documents: Vec::new(),
+        notes: Vec::new(),
+        partial: false,
+        previous,
+    })
+}
+
+fn accessibility_run(app: &mut App, audits: Vec<PageAudit>, previous: Option<Previous>) -> Control {
+    let audit = "--accessibility-audit".to_string();
+    app.session.config.values.insert(audit, Value::Bool(true));
+    let control = attach(app, SITE);
+    run_started(&control, SITE);
+    for line in site_urls(73, 73) {
+        control.event(&line);
+    }
+    write_outputs(&control, FIXTURE);
+    let pages = audits.into_iter().enumerate();
+    let pages = pages
+        .map(|(page, audit)| (format!("{SITE}page-{page}/"), audit))
+        .collect();
+    let report = accessibility_report(pages, previous);
+    let json = serde_json::to_string(&report).expect("json");
+    for (kind, label, name, content) in [
+        (
+            "accessibility-html",
+            "Accessibility report",
+            "accessibility.html",
+            "<title>Report</title>",
+        ),
+        (
+            "accessibility-json",
+            "Accessibility report data",
+            "accessibility.json",
+            json.as_str(),
+        ),
+        (
+            "accessibility-csv",
+            "Accessibility report table",
+            "accessibility.csv",
+            "Issue",
+        ),
+    ] {
+        std::fs::write(control.file(name), content).expect("written");
+        control.event(&format!(
+            r#"{{"type":"artifact","kind":"{kind}","label":"{label}","path":{}}}"#,
+            json_string(&control.file(name).display().to_string())
+        ));
+    }
+    control.event(r#"{"type":"runFinished","outcome":"success","exitCode":0,"ms":25132,"interrupted":false}"#);
     control.exit(Some(0));
     control
 }

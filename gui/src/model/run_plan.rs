@@ -7,9 +7,14 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use siteone_crawler::accessibility::compare::Previous;
+use siteone_crawler::export::accessibility_exporter::file_host;
 use siteone_crawler::utils::{redact_header_value, redact_url_userinfo};
 
+use super::accessibility::AUDIT;
 use super::config::{AI_API_KEY, CrawlConfig, MASK, Value, check_argv, config_file_arg};
+use super::history::{RecordedOutcome, RunRecord};
+use super::paths::sanitize_host;
 use super::schema::OptionSchema;
 use super::secrets::SecretValues;
 
@@ -59,6 +64,8 @@ pub struct RunPaths {
     pub ai_cache_dir: PathBuf,
     /// The app's empty config file ([`super::paths::AppPaths::empty_config_file`]).
     pub config_file: PathBuf,
+    /// The accessibility report of an earlier run of the site ([`earlier_accessibility_report`]).
+    pub accessibility_baseline: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,6 +121,18 @@ pub fn build_plan(config: &CrawlConfig, schema: &OptionSchema, secrets: &SecretV
     if !user_sets("--http-cache-dir") && !no_cache {
         argv.push(path_arg("--http-cache-dir", &paths.http_cache_dir));
     }
+    if config.values.get(AUDIT) == Some(&Value::Bool(true)) {
+        if !user_sets("--accessibility-report-dir") {
+            argv.push(path_arg("--accessibility-report-dir", &run_dir));
+        }
+        // The crawler searches a directory of the user's for the newest report by itself.
+        if !user_sets("--accessibility-baseline")
+            && !user_sets("--accessibility-report-dir")
+            && let Some(baseline) = &paths.accessibility_baseline
+        {
+            argv.push(path_arg("--accessibility-baseline", baseline));
+        }
+    }
     let mut env = ChildEnv::default();
     if config.ai_enabled {
         // An AI option outside an AI run would turn AI on in the CLI.
@@ -138,6 +157,91 @@ pub fn build_plan(config: &CrawlConfig, schema: &OptionSchema, secrets: &SecretV
         env,
         run_dir,
     }
+}
+
+/// The newest accessibility report (JSON) of the site of `config` among the earlier runs that covers
+/// what this audit checks; `None` without an audit. Every run has a folder of its own, so the
+/// crawler cannot find it.
+pub fn earlier_accessibility_report(runs_dir: &Path, config: &CrawlConfig) -> Option<PathBuf> {
+    /// Folders looked into: the runs of other sites are recognized by their name alone.
+    const MAX_FOLDERS: usize = 100;
+    if config.values.get(AUDIT) != Some(&Value::Bool(true)) {
+        return None;
+    }
+    // Without an address of its own, a list starts at its first one.
+    let start = match config.url.trim() {
+        "" => first_of_list(config)?,
+        url => url.to_string(),
+    };
+    let url = url::Url::parse(&start).ok()?;
+    let mut host = url.host_str()?.to_string();
+    if let Some(port) = url.port() {
+        host.push_str(&format!(":{port}"));
+    }
+    let suffix = format!("-{}", sanitize_host(&config.url));
+    let mut folders: Vec<String> = std::fs::read_dir(runs_dir)
+        .ok()?
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        // `<date>-<time>-<host>`, with `-2`, `-3`, … when it existed already.
+        .filter(|name| {
+            let base = name.trim_end_matches(|c: char| c.is_ascii_digit());
+            name.ends_with(&suffix) || base.strip_suffix('-').is_some_and(|base| base.ends_with(&suffix))
+        })
+        .collect();
+    folders.sort_unstable_by(|a, b| b.cmp(a));
+    let earlier: Vec<(PathBuf, CrawlConfig)> = folders
+        .iter()
+        .take(MAX_FOLDERS)
+        .filter_map(|name| {
+            let folder = runs_dir.join(name);
+            let report = Previous::list(&folder, &file_host(&host)).into_iter().next()?;
+            let record = RunRecord::read(&folder).ok()?;
+            let cut_short = matches!(
+                record.outcome,
+                Some(RecordedOutcome::Stopped | RecordedOutcome::Aborted | RecordedOutcome::Crashed)
+            );
+            (!cut_short && covers(&record.config, config)).then_some((report, record.config))
+        })
+        .collect();
+    // One with the same limits first; with others it may lack some pages, and the report says so.
+    let same_limits = |earlier: &CrawlConfig| {
+        ["--max-visited-urls", "--max-depth", "--include-regex", "--ignore-regex"]
+            .iter()
+            .all(|name| {
+                earlier
+                    .values
+                    .get(*name)
+                    .is_none_or(|value| config.values.get(*name) == Some(value))
+            })
+    };
+    let best = earlier.iter().find(|(_, config)| same_limits(config));
+    best.or(earlier.first()).map(|(report, _)| report.clone())
+}
+
+/// The first web address in the file of `--url-list`.
+fn first_of_list(config: &CrawlConfig) -> Option<String> {
+    let Some(Value::Text(path)) = config.values.get("--url-list") else {
+        return None;
+    };
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut lines = text.lines().map(str::trim);
+    lines.find(|line| line.starts_with("http")).map(str::to_string)
+}
+
+/// Whether an audit checked at least what another one checks. One of some pages, or of the documents,
+/// says nothing about the rest of the site.
+fn covers(earlier: &CrawlConfig, audit: &CrawlConfig) -> bool {
+    fn value<'a>(config: &'a CrawlConfig, name: &str) -> Option<&'a Value> {
+        config.values.get(name).filter(|value| **value != Value::Bool(false))
+    }
+    let same = |name: &str| value(earlier, name) == value(audit, name);
+    let all = |name: &str| value(earlier, name).is_none_or(|value| *value == Value::Text("all".to_string()));
+    let whole_site = |name: &str| value(earlier, name).is_none();
+    (whole_site("--url-list") || same("--url-list"))
+        && (whole_site("--single-page") || (same("--single-page") && earlier.url == audit.url))
+        && ["--accessibility-scope", "--accessibility-checks"]
+            .iter()
+            .all(|name| all(name) || same(name))
 }
 
 /// The arguments and environment for `--ai-list-models` / `--ai-check` (GUI-SPEC §4.6): the
@@ -209,11 +313,110 @@ mod tests {
             http_cache_dir: dir.join("cache").join("http"),
             ai_cache_dir: dir.join("cache").join("ai"),
             config_file: crate::model::test_support::empty_config_file().to_path_buf(),
+            accessibility_baseline: Some(dir.join("earlier.json")),
         }
     }
 
     fn has(argv: &[String], prefix: &str) -> bool {
         argv.iter().any(|arg| arg.starts_with(prefix))
+    }
+
+    #[test]
+    fn an_audit_writes_into_the_run_folder_and_is_compared_with_the_last_one() {
+        let schema = OptionSchema::load();
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let paths = paths(tmp.path());
+        let mut config = CrawlConfig::new("https://example.com/");
+        let plan = build_plan(&config, &schema, &SecretValues::default(), &paths);
+        assert!(!has(&plan.argv, "--accessibility"));
+        config.values.insert("--accessibility-audit".into(), Value::Bool(true));
+        let plan = build_plan(&config, &schema, &SecretValues::default(), &paths);
+        assert!(
+            plan.argv
+                .contains(&format!("--accessibility-report-dir={}", paths.run_dir.display()))
+        );
+        assert!(has(&plan.argv, "--accessibility-baseline="));
+        let directory = Value::Text("reports".to_string());
+        config.values.insert("--accessibility-report-dir".into(), directory);
+        let plan = build_plan(&config, &schema, &SecretValues::default(), &paths);
+        assert!(!has(&plan.argv, "--accessibility-baseline="));
+    }
+
+    #[test]
+    fn the_newest_earlier_audit_that_covers_the_site_is_found() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let audit = |url: &str, options: &[(&str, &str)]| {
+            let mut config = CrawlConfig::new(url);
+            config.values.insert(AUDIT.to_string(), Value::Bool(true));
+            for (name, value) in options {
+                config.values.insert(name.to_string(), Value::Text(value.to_string()));
+            }
+            config
+        };
+        let find = |config: &CrawlConfig| {
+            let report = earlier_accessibility_report(tmp.path(), config)?;
+            let folder = report.parent()?.file_name()?;
+            Some(folder.to_string_lossy().into_owned())
+        };
+        let site = audit("https://example.com/shop?x=1", &[]);
+        assert_eq!(find(&site), None);
+        let run = |folder: &str, host: &str, options: &[(&str, &str)]| {
+            let dir = tmp.path().join(folder);
+            std::fs::create_dir(&dir).expect("folder");
+            let record = RunRecord {
+                config: audit("https://example.com/", options),
+                ..Default::default()
+            };
+            record.write(&dir).expect("record");
+            std::fs::write(dir.join(format!("accessibility.{host}.2026.json")), "{}").expect("file");
+        };
+        run("20261201-100000-example.com", "example-com", &[]);
+        run("20261202-100000-example.com-2", "example-com", &[]);
+        std::fs::create_dir(tmp.path().join("20261203-100000-example.com")).expect("folder");
+        run("20261204-100000-www.example.com", "www-example-com", &[]);
+        let full = Some("20261202-100000-example.com-2".to_string());
+        assert_eq!(find(&site), full);
+        assert!(find(&audit("https://www.example.com/", &[])).is_some());
+        assert_eq!(find(&audit("https://other.example/", &[])), None);
+        assert_eq!(find(&CrawlConfig::new("https://example.com/")), None, "no audit");
+
+        // Reports of a part of the site, by the configuration of their runs.
+        let documents = [("--accessibility-scope", "documents")];
+        run("20261205-100000-example.com", "example-com", &documents);
+        run(
+            "20261206-100000-example.com",
+            "example-com",
+            &[("--url-list", "old/accessibility-recheck.txt")],
+        );
+        assert_eq!(find(&site), full);
+        let documents = find(&audit("https://example.com/", &documents));
+        assert_eq!(documents.as_deref(), Some("20261205-100000-example.com"));
+        let list = [("--url-list", "pages.txt")];
+        assert_eq!(
+            find(&audit("https://example.com/", &list)),
+            full,
+            "not the one of 3 pages"
+        );
+        run("20261207-100000-example.com", "example-com", &list);
+        let of_list = find(&audit("https://example.com/", &list));
+        assert_eq!(of_list.as_deref(), Some("20261207-100000-example.com"));
+
+        // An audit of a list alone has no address, and neither has the name of its folder.
+        let file = tmp.path().join("own-list.txt");
+        std::fs::write(&file, "\nhttps://example.com/a\n").expect("list");
+        let own_list = [("--url-list", file.to_str().expect("path"))];
+        assert_eq!(find(&audit("", &own_list)), None);
+        run("20261207-110000-run", "example-com", &own_list);
+        assert_eq!(find(&audit("", &own_list)).as_deref(), Some("20261207-110000-run"));
+
+        // A trial of a few pages is used only when there is nothing better.
+        let trial = [("--max-visited-urls", "2")];
+        run("20261208-100000-example.com", "example-com", &trial);
+        assert_eq!(find(&site), full);
+        assert_eq!(
+            find(&audit("https://example.com/", &trial)).as_deref(),
+            Some("20261208-100000-example.com")
+        );
     }
 
     #[test]

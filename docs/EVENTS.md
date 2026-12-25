@@ -266,6 +266,7 @@ in the `analysis` phase. Emitted whenever the run uses AI, also when no request 
 | `animation` | Animation |
 | `llms` | llms.txt |
 | `llms-full` | llms-full.txt |
+| `accessibility-html`, `accessibility-json`, `accessibility-csv` | Accessibility report (HTML), (JSON), (CSV) |
 | `ai-report-json`, `ai-report-html` | AI report (JSON), AI report (HTML) |
 | `ai-elaborate-md`, `ai-elaborate-json`, `ai-elaborate-html` | Brand profile (Markdown), (JSON), (HTML) |
 | `ai-profile-md`, `ai-profile-json`, `ai-profile-html` | AI profile (Markdown), (JSON), (HTML) |
@@ -287,9 +288,11 @@ all of them exist; the kit's own files get no events of their own.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `kind` | string | `upload`, `mail`, `offline`, `markdown`, `ai` (`other` for anything else). |
+| `kind` | string | `upload`, `mail`, `offline`, `markdown`, `accessibility`, `ai` (`other` for anything else). |
 | `label` | string | What failed. |
 | `detail` | string | The message, as in the summary or on stderr. |
+
+Label of kind `accessibility`: `Accessibility report failed` (the report files could not be written).
 
 Labels of kind `ai`: `AI phase skipped` (no API key, an unreadable key, no page to analyse),
 `AI report skipped` (an invalid report configuration), `AI custom check skipped` (no prompt),

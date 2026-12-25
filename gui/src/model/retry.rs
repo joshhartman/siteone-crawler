@@ -456,7 +456,7 @@ pub const NOT_REQUEST_OPTIONS: &[&str] = &[
 ];
 
 /// Groups none of whose options shapes a request: outputs, exports, analyzers, CI, utility modes,
-/// AI and browser rendering. A retry leaves them out whole.
+/// AI, browser rendering and the accessibility audit. A retry leaves them out whole.
 pub const NOT_REQUEST_GROUPS: &[&str] = &[
     core_options::GROUP_OUTPUT_SETTINGS,
     core_options::GROUP_FILE_EXPORT_SETTINGS,
@@ -472,6 +472,7 @@ pub const NOT_REQUEST_GROUPS: &[&str] = &[
     core_options::GROUP_SERVER_SETTINGS,
     core_options::GROUP_AI_SETTINGS,
     core_options::GROUP_BROWSER,
+    core_options::GROUP_ACCESSIBILITY,
 ];
 
 /// The analyzer the child keeps: it gives the `seo` table (the page title) and opens no

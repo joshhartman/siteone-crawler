@@ -192,6 +192,7 @@ pub fn plan_of(root: &Path, config: &CrawlConfig) -> RunPlan {
         http_cache_dir: root.join("cache").join("http"),
         ai_cache_dir: root.join("cache").join("ai"),
         config_file: empty_config_file(root),
+        accessibility_baseline: None,
     };
     build_plan(config, &schema, &SecretValues::default(), &paths)
 }

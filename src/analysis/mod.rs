@@ -19,6 +19,7 @@ pub mod source_domains_analyzer;
 
 // Complex analyzers (DOM parsing / TLS inspection)
 pub mod accessibility_analyzer;
+pub mod accessibility_audit_analyzer;
 pub mod best_practice_analyzer;
 pub mod security_analyzer;
 pub mod seo_opengraph_analyzer;

@@ -2,6 +2,7 @@ pub mod exporter;
 pub mod html_report;
 pub mod utils;
 
+pub mod accessibility_exporter;
 pub mod ai_consistency_exporter;
 pub mod ai_elaborate_exporter;
 pub mod ai_geo_exporter;

@@ -104,6 +104,25 @@ pub fn evaluate(options: &CoreOptions, scores: &QualityScores, stats: &BasicStat
         checks.push(check_max("Warning findings", warnings, max_warnings as f64));
     }
 
+    // Accessibility issues found by the audit. An audit that could not check anything has shown
+    // nothing, so it does not pass.
+    let limits = [
+        (options.ci_max_accessibility_critical, "Critical accessibility issues"),
+        (options.ci_max_accessibility_serious, "Serious accessibility issues"),
+    ];
+    if let Some(audit) = &stats.accessibility {
+        for ((limit, metric), issues) in limits.into_iter().zip([audit.critical, audit.serious]) {
+            checks.extend(limit.map(|limit| check_max(metric, issues as f64, limit as f64)));
+        }
+    } else if limits.iter().any(|(limit, _)| limit.is_some()) {
+        let what = if options.accessibility_scope == "documents" {
+            "Documents"
+        } else {
+            "Pages"
+        };
+        checks.push(check_min(&format!("{what} checked for accessibility"), 0.0, 1.0));
+    }
+
     // Forbidden finding codes — fail if any of the given apl_codes is present as a non-OK finding.
     // A code also listed in --ci-ignore-code is suppressed here too (ignore = "accepted" wins).
     if !options.ci_fail_on_code.is_empty() {
@@ -312,6 +331,7 @@ pub fn github_annotations(result: &CiGateResult) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::components::summary::item::Item;
+    use crate::output::output::AccessibilityStats;
     use crate::scoring::quality_score::{CategoryScore, score_label};
     use std::collections::BTreeMap;
 
@@ -461,6 +481,8 @@ mod tests {
             ci_max_5xx: 0,
             ci_max_criticals: 0,
             ci_max_warnings: None,
+            ci_max_accessibility_critical: None,
+            ci_max_accessibility_serious: None,
             ci_max_avg_response: None,
             ci_min_pages: 0,
             ci_min_assets: 0,
@@ -534,6 +556,15 @@ mod tests {
             browser_render_all: false,
             browser_auto_scroll: true,
             browser_auto_download: false,
+            accessibility_audit: false,
+            accessibility_standard: "wcag22aa".to_string(),
+            accessibility_scope: "all".to_string(),
+            accessibility_checks: Vec::new(),
+            accessibility_ignore: Vec::new(),
+            accessibility_recommendations: true,
+            accessibility_interaction_pages: 40,
+            accessibility_report_dir: "tmp".to_string(),
+            accessibility_baseline: None,
 
             // screenshot settings
             screenshots: false,
@@ -596,6 +627,32 @@ mod tests {
             count_by_status,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn accessibility_limits_need_an_audit_that_checked_something() {
+        let check = |audit: Option<(usize, usize)>, critical: Option<i64>, serious: Option<i64>| {
+            let options = CoreOptions {
+                ci_max_accessibility_critical: critical,
+                ci_max_accessibility_serious: serious,
+                ..make_options()
+            };
+            let stats = BasicStats {
+                accessibility: audit.map(|(critical, serious)| AccessibilityStats {
+                    critical,
+                    serious,
+                    deductions: None,
+                }),
+                ..make_stats(100)
+            };
+            evaluate(&options, &make_scores(9.0), &stats, &Summary::new()).passed
+        };
+        assert!(check(Some((1, 5)), None, None));
+        assert!(check(Some((0, 5)), Some(0), None));
+        assert!(!check(Some((1, 0)), Some(0), None));
+        assert!(check(Some((0, 5)), Some(0), Some(5)));
+        assert!(!check(Some((0, 6)), Some(0), Some(5)));
+        assert!(!check(None, Some(10), None), "nothing was checked");
     }
 
     fn make_stats_with_status(total_urls: usize, status_counts: &[(i32, usize)]) -> BasicStats {

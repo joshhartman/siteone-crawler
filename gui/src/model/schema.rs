@@ -7,6 +7,8 @@
 
 use std::collections::HashMap;
 
+use siteone_crawler::accessibility::selection::SCOPE_VALUES;
+use siteone_crawler::accessibility::standard::STANDARD_VALUES;
 use siteone_crawler::options::core_options::{self, GROUP_AI_SETTINGS};
 use siteone_crawler::options::option_type::OptionType;
 use siteone_crawler::options::options::Options;
@@ -153,6 +155,7 @@ const PATH_ROLES: &[(&str, PathRole)] = &[
     ("--ai-api-key-file", PathRole::InputFile),
     ("--ai-schema-file", PathRole::InputFile),
     ("--ci-baseline", PathRole::InputFile),
+    ("--accessibility-baseline", PathRole::InputFile),
     ("--browser-path", PathRole::InputFile),
     ("--ffmpeg-path", PathRole::InputFile),
     ("--screenshots-dir", PathRole::Dir),
@@ -166,6 +169,13 @@ const CHOICES: &[(&str, &[&str], bool)] = &[
     ("--output", &["text", "json"], false),
     ("--hide-columns", &["type", "time", "size", "cache"], true),
     ("--result-storage", &["memory", "file"], false),
+    ("--accessibility-standard", STANDARD_VALUES, false),
+    ("--accessibility-scope", SCOPE_VALUES, false),
+    (
+        "--accessibility-checks",
+        &["media", "forms", "structure", "visual", "keyboard", "aria"],
+        true,
+    ),
     (
         "--html-report-options",
         &[
@@ -516,6 +526,7 @@ mod tests {
             "--ai-schema-enforce" | "--ai-elaborate-template" => ai,
             "--ai-profile-template" => [ai, vec!["--ai-profile"]].concat(),
             "--browser-wait" => vec!["--browser"],
+            "--accessibility-standard" | "--accessibility-scope" => vec!["--accessibility-audit"],
             "--screenshot-mode" | "--screenshot-format" => vec!["--browser", "--screenshots"],
             "--screenshots-animation" => vec!["--browser", "--screenshots"],
             _ => Vec::new(),
@@ -535,6 +546,8 @@ mod tests {
             "--ai-elaborate-template",
             "--ai-profile-template",
             "--browser-wait",
+            "--accessibility-standard",
+            "--accessibility-scope",
             "--screenshot-mode",
             "--screenshot-format",
             "--screenshots-animation",

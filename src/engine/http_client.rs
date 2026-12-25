@@ -298,13 +298,7 @@ impl HttpClient {
             return None;
         }
 
-        // Check TTL: if cache file is older than TTL, treat as miss
-        if let Some(ttl_secs) = self.cache_ttl
-            && let Ok(metadata) = cache_path.metadata()
-            && let Ok(modified) = metadata.modified()
-            && let Ok(age) = modified.elapsed()
-            && age.as_secs() > ttl_secs
-        {
+        if self.is_cache_file_expired(cache_path) {
             return None;
         }
 
@@ -443,9 +437,17 @@ impl HttpClient {
             use_http_auth_if_configured,
         );
         match self.get_cache_file_path(&cache_key) {
-            Some(file) => Path::new(&file).is_file(),
+            Some(file) => Path::new(&file).is_file() && !self.is_cache_file_expired(Path::new(&file)),
             None => false,
         }
+    }
+
+    /// Whether a cache file is older than the TTL, so the URL is requested again.
+    fn is_cache_file_expired(&self, cache_path: &Path) -> bool {
+        self.cache_ttl.is_some_and(|ttl_secs| {
+            let modified = cache_path.metadata().and_then(|metadata| metadata.modified());
+            modified.is_ok_and(|modified| modified.elapsed().is_ok_and(|age| age.as_secs() > ttl_secs))
+        })
     }
 
     /// Get cache file path for a given cache key
@@ -751,6 +753,19 @@ pub fn custom_user_agent(headers: &[String]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_expired_cache_file_does_not_count_as_cached() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.cache");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
+            .unwrap();
+        let expired =
+            |ttl: Option<u64>| HttpClient::new(None, None, None, false, ttl, false).is_cache_file_expired(&path);
+        assert!(expired(Some(0)) && expired(Some(30)));
+        assert!(!expired(Some(3600)) && !expired(None));
+    }
 
     #[test]
     fn test_cache_key_generation() {

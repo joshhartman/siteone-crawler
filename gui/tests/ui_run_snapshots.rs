@@ -180,6 +180,24 @@ fn run_ai() {
 }
 
 #[test]
+fn run_accessibility() {
+    each_variant(
+        "run-accessibility",
+        |_, app| keep(runs::finished_accessibility(app)),
+        tab("Accessibility"),
+    );
+}
+
+#[test]
+fn run_accessibility_checked_again() {
+    each_variant(
+        "run-accessibility-recheck",
+        |_, app| keep(runs::rechecked_accessibility(app)),
+        tab("Accessibility"),
+    );
+}
+
+#[test]
 fn run_files() {
     each_variant("run-files", |_, app| keep(runs::finished(app)), tab("Files"));
 }

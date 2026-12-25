@@ -8,6 +8,7 @@ use eframe::egui::accesskit::Role;
 use egui_kittest::kittest::Queryable;
 use siteone_crawler_gui::app::Page;
 use siteone_crawler_gui::model::config::Value;
+use siteone_crawler_gui::model::presets;
 use ui_common::{Env, LARGE, SMALL, harness, settle, snapshot};
 
 const SIZES: [(&str, egui::Vec2); 2] = [("1280x820", LARGE), ("1000x640", SMALL)];
@@ -50,6 +51,50 @@ fn configured(env: &Env) -> siteone_crawler_gui::app::App {
 #[test]
 fn setup_simple_view() {
     each_variant("setup-simple", configured, |_| {});
+}
+
+/// Setup with the Accessibility Audit preset applied.
+fn accessibility_preset(env: &Env) -> siteone_crawler_gui::app::App {
+    let mut app = env.app();
+    app.session.config.url = "https://crawler.siteone.io/".to_string();
+    let preset = app.presets.iter().find(|p| p.name == "Accessibility Audit").cloned();
+    let schema = app.schema.clone();
+    presets::apply(&mut app.session.config, &preset.expect("the preset"), &schema);
+    app
+}
+
+#[test]
+fn setup_accessibility() {
+    each_variant("setup-accessibility", accessibility_preset, |_| {});
+}
+
+#[test]
+fn setup_accessibility_documents() {
+    each_variant("setup-accessibility-documents", accessibility_preset, |harness| {
+        harness
+            .get_by_role_and_label(Role::RadioButton, "PDF documents only")
+            .click();
+    });
+}
+
+/// The whole section in one picture: it is longer than the usual window.
+#[test]
+fn setup_accessibility_whole_section() {
+    let _gpu = ui_common::gpu_lock();
+    for (name, audit) in [("full", "Full audit"), ("custom", "Custom")] {
+        let env = Env::new();
+        let size = egui::vec2(1280.0, 1180.0);
+        let mut harness = harness(accessibility_preset(&env), size, egui::Theme::Light);
+        settle(&mut harness);
+        harness.get_by_role_and_label(Role::RadioButton, audit).click();
+        settle(&mut harness);
+        if name == "custom" {
+            let media = "Images, video and sound";
+            harness.get_by_role_and_label(Role::CheckBox, media).click();
+            settle(&mut harness);
+        }
+        snapshot(&mut harness, &format!("setup-accessibility-section-{name}"));
+    }
 }
 
 #[test]

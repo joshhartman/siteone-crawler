@@ -32,6 +32,7 @@ fn icon(kind: &str) -> MaterialIcon {
         "markdown" => icons::ICON_ARTICLE,
         "online" => icons::ICON_CLOUD,
         kind if kind.contains("sitemap") => icons::ICON_ACCOUNT_TREE,
+        kind if kind.starts_with("accessibility") => icons::ICON_ACCESSIBILITY_NEW,
         kind if kind.starts_with("ai") => icons::ICON_AUTO_AWESOME,
         kind if kind.contains("screenshot") || kind.contains("animation") => icons::ICON_IMAGE,
         _ => icons::ICON_DRAFT,

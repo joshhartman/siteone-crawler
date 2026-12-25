@@ -1,12 +1,13 @@
 //! The Run page (GUI-SPEC §6.3): one page for a live run and a finished one (also when opened from
 //! History). A header (URL, outcome, elapsed time, the primary action), a banner for failures, the
-//! phase stepper with a progress bar, and tabs: Overview, URLs, Findings, Tables, AI, Files,
-//! Console.
+//! phase stepper with a progress bar, and tabs: Overview, URLs, Link checker, Accessibility,
+//! Findings, Tables, AI, Files, Console.
 //!
 //! The page draws from a [`RunView`] — borrowed from [`App::current_run`] or from the loaded
 //! [`App::past_run`] — and collects what the user asks for as [`RunAction`]s, which are performed
 //! after drawing (so drawing never needs the whole `App` mutably).
 
+pub mod accessibility;
 mod ai;
 pub mod broken;
 mod console;
@@ -25,6 +26,8 @@ use egui_material_icons::{MaterialIcon, icons};
 
 use crate::app::{ActiveCheck, ActiveRetry, App, PastLoad, ResultState, ViewedRun};
 use crate::backend::shell;
+use crate::model::accessibility::{AUDIT, AccessibilityLoad, Kind, Rechecked, rechecked};
+use crate::model::config::{CrawlConfig, Value};
 use crate::model::coverage::CrawlScope;
 use crate::model::history::{RecordedOutcome, RunRecord};
 use crate::model::link_check::{CheckReport, LinkList, LinkResult, RunLinks};
@@ -47,6 +50,7 @@ pub enum Tab {
     Overview,
     Urls,
     Broken,
+    Accessibility,
     Findings,
     Tables,
     Ai,
@@ -60,6 +64,7 @@ pub struct RunUi {
     pub tab: Tab,
     pub urls: urls::UrlsUi,
     pub broken: broken::BrokenUi,
+    pub accessibility: accessibility::AccessibilityUi,
     pub findings: findings::FindingsUi,
     pub tables: tables::TablesUi,
     pub console: console::ConsoleUi,
@@ -74,6 +79,13 @@ impl RunUi {
     /// A new run starts: everything back to the start.
     pub fn new_run(&mut self) {
         *self = Self::default();
+    }
+
+    /// The Accessibility tab of the run in `run_dir`, with an issue selected.
+    pub fn show_accessibility(&mut self, run_dir: &Path, issue: Option<&str>) {
+        self.follow(run_dir);
+        self.tab = Tab::Accessibility;
+        self.accessibility.selected = issue.map(str::to_string);
     }
 
     /// Resets the per-run state when another run is shown.
@@ -99,6 +111,11 @@ pub struct RunView<'a> {
     /// `None` while the run goes on or the result is being loaded.
     pub result: Option<&'a ResultLoad>,
     pub result_loading: bool,
+    /// The run was started with the accessibility audit.
+    pub audits_accessibility: bool,
+    /// What of an earlier accessibility report it only checked again.
+    pub rechecked: Option<Rechecked>,
+    pub accessibility: &'a AccessibilityLoad,
     pub elapsed: Duration,
     /// When it started, for people.
     pub started_at: Option<String>,
@@ -371,6 +388,8 @@ pub enum RunAction {
         what: String,
     },
     ShowFindings(Severity),
+    /// Checks the pages of an accessibility issue again, or those of all problems.
+    CheckAccessibilityAgain(Option<String>),
     /// The Link checker tab, optionally for one status class.
     ShowBroken(Option<StatusClass>),
     /// The Link checker tab with every external link (checked ones included).
@@ -440,6 +459,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         outcome: data.state.outcome(),
                         result: Some(&data.result),
                         result_loading: false,
+                        audits_accessibility: audits_accessibility(&data.record.config),
+                        rechecked: rechecked(&data.record.config),
+                        accessibility: &data.accessibility,
                         elapsed: Duration::from_millis(
                             data.record
                                 .duration_ms
@@ -497,6 +519,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         state: &run.state,
                         result: run.result.ready(),
                         result_loading: matches!(run.result, ResultState::Loading),
+                        audits_accessibility: audits_accessibility(&run.config),
+                        rechecked: rechecked(&run.config),
+                        accessibility: &run.accessibility,
                         outcome,
                         elapsed: run.elapsed(),
                         started_at: Some(run.started_at.format("%d %b %Y, %H:%M").to_string()),
@@ -537,6 +562,11 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
 }
 
+/// Whether a run was started with the accessibility audit.
+fn audits_accessibility(config: &CrawlConfig) -> bool {
+    config.values.get(AUDIT) == Some(&Value::Bool(true))
+}
+
 fn started_label(rfc3339: &str) -> Option<String> {
     chrono::DateTime::parse_from_rfc3339(rfc3339)
         .ok()
@@ -573,6 +603,9 @@ fn draw(ui: &mut Ui, view: &RunView<'_>, run_ui: &mut RunUi, focus: bool, action
     if run_ui.tab == Tab::Ai && !uses_ai {
         run_ui.tab = Tab::Overview;
     }
+    if run_ui.tab == Tab::Accessibility && !view.audits_accessibility {
+        run_ui.tab = Tab::Overview;
+    }
     // Kept up to date every frame (cheap): the tab's badge counts it.
     run_ui.broken.sync(view);
     Panel::top("run-header")
@@ -595,6 +628,7 @@ fn draw(ui: &mut Ui, view: &RunView<'_>, run_ui: &mut RunUi, focus: bool, action
             Tab::Overview => overview::show(ui, view, run_ui, actions),
             Tab::Urls => urls::show(ui, view, &mut run_ui.urls, focus, actions),
             Tab::Broken => broken::show(ui, view, &mut run_ui.broken, focus, actions),
+            Tab::Accessibility => accessibility::show(ui, view, &mut run_ui.accessibility, focus, actions),
             Tab::Findings => findings::show(ui, view, &mut run_ui.findings, focus),
             Tab::Tables => tables::show(ui, view, &mut run_ui.tables, focus, actions),
             Tab::Ai => ai::show(ui, view),
@@ -624,6 +658,16 @@ fn tab_bar(ui: &mut Ui, view: &RunView<'_>, run_ui: &mut RunUi, uses_ai: bool) {
             count: Some(run_ui.broken.broken_total()),
             alert: true,
         },
+    ];
+    if view.audits_accessibility {
+        specs.push(TabSpec {
+            value: Tab::Accessibility,
+            label: "Accessibility",
+            count: view.accessibility.doc().map(|doc| doc.count(Kind::Problem) as u64),
+            alert: true,
+        });
+    }
+    specs.extend([
         TabSpec {
             value: Tab::Findings,
             label: "Findings",
@@ -636,7 +680,7 @@ fn tab_bar(ui: &mut Ui, view: &RunView<'_>, run_ui: &mut RunUi, uses_ai: bool) {
             count: data.map(|data| data.tables.len() as u64),
             alert: false,
         },
-    ];
+    ]);
     if uses_ai {
         specs.push(TabSpec {
             value: Tab::Ai,
@@ -692,6 +736,7 @@ fn perform(app: &mut App, action: RunAction, past_record: Option<&RunRecord>) {
             app.toasts.success(format!("Copied {what}."));
             copy_text(app, text);
         }
+        RunAction::CheckAccessibilityAgain(issue) => app.recheck_accessibility(issue.as_deref()),
         RunAction::ShowFindings(severity) => {
             app.run_ui.findings.only(severity);
             app.run_ui.tab = Tab::Findings;

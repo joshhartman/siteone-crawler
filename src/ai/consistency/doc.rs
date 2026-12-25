@@ -1674,7 +1674,7 @@ fn mark(evidence: &str, value: &str) -> String {
 }
 
 /// An `<a>` to `url` when it is a safe web URL, else the escaped label.
-fn link(url: &str, label: &str) -> String {
+pub(crate) fn link(url: &str, label: &str) -> String {
     let lower = url.trim().to_ascii_lowercase();
     if (lower.starts_with("http://") || lower.starts_with("https://")) && is_safe_url(url) {
         format!("<a href=\"{}\">{}</a>", esc(url), esc(label))
@@ -1684,7 +1684,7 @@ fn link(url: &str, label: &str) -> String {
 }
 
 /// The path and query of a URL, for a compact link text.
-fn display_path(url: &str) -> String {
+pub(crate) fn display_path(url: &str) -> String {
     match url::Url::parse(url) {
         Ok(parsed) => match parsed.query() {
             Some(query) => format!("{}?{query}", parsed.path()),
@@ -1704,7 +1704,7 @@ fn html_values(values: &[FindingValue]) -> String {
 }
 
 /// Escaped text with `` `code` `` spans (from the fixed texts) as `<code>`.
-fn code_spans(text: &str) -> String {
+pub(crate) fn code_spans(text: &str) -> String {
     text.split('`')
         .enumerate()
         .map(|(i, part)| {
@@ -1761,7 +1761,7 @@ fn md_values(values: &[FindingValue]) -> String {
 
 /// One CSV cell: a leading `'` for a cell a spreadsheet would run as a formula, and quotes
 /// (doubled inside) when it holds a comma, a quote or a line break.
-fn csv_cell(value: &str) -> String {
+pub(crate) fn csv_cell(value: &str) -> String {
     let mut cell = value.to_string();
     let formula = cell
         .trim_start_matches(|c: char| c <= ' ')

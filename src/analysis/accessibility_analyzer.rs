@@ -548,7 +548,10 @@ impl Analyzer for AccessibilityAnalyzer {
         output.add_super_table(&super_table);
         status.add_super_table_at_end(super_table);
 
-        self.set_findings_to_summary(status);
+        // The accessibility audit has checked the same things on the rendered pages.
+        if status.get_accessibility_stats().is_none_or(|s| s.deductions.is_none()) {
+            self.set_findings_to_summary(status);
+        }
     }
 
     fn analyze_visited_url(

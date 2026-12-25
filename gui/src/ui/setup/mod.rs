@@ -2,6 +2,7 @@
 //! sections, AI panel) and the All options view (every option, searchable), and the command
 //! preview at the bottom.
 
+mod accessibility;
 mod ai_panel;
 mod all_options;
 pub mod editor;
@@ -60,6 +61,8 @@ pub struct SetupUi {
     pub start_error: Option<String>,
     pub focus_url: bool,
     pub editor: editor::EditorState,
+    /// *Custom* was chosen in the Accessibility section.
+    pub custom_audit: bool,
     pub ai: AiTools,
 }
 
@@ -77,6 +80,7 @@ impl Default for SetupUi {
             start_error: None,
             focus_url: true,
             editor: editor::EditorState::default(),
+            custom_audit: false,
             ai: AiTools::default(),
         }
     }

@@ -503,7 +503,73 @@ fn every_control_on_every_page_has_an_accessible_name() {
         settle(&mut harness);
         missing.extend(unnamed(&harness, page.label()));
     }
+    let env = Env::new();
+    let mut app = env.app();
+    let _control = runs::finished_accessibility(&mut app);
+    let mut harness = ui_common::harness(app, LARGE, egui::Theme::Light);
+    settle(&mut harness);
+    click(&mut harness, Role::Tab, "Accessibility");
+    missing.extend(unnamed(&harness, "Run Accessibility"));
     assert!(missing.is_empty(), "controls without a name:\n{}", missing.join("\n"));
+}
+
+#[test]
+fn the_accessibility_tab_shows_what_to_fix_and_copies_a_ticket() {
+    let env = Env::new();
+    let mut app = env.app();
+    let control = runs::finished_accessibility(&mut app);
+    let mut app_harness = harness(app, LARGE, egui::Theme::Light);
+    settle(&mut app_harness);
+    click(&mut app_harness, Role::Tab, "Accessibility");
+    let text = |harness: &Harness<'_, App>, text: &str| assert!(shows_text(harness, text), "no {text:?}");
+    let titles: Vec<(String, String)> = {
+        let run = app_harness.state().current_run.as_ref().expect("a run");
+        let doc = run.accessibility.doc().expect("the report");
+        assert_eq!((doc.summary.problems, doc.summary.reviews), (2, 1));
+        text(&app_harness, &doc.summary.verdict);
+        doc.issues.iter().map(|i| (i.id.clone(), i.title.clone())).collect()
+    };
+    text(&app_harness, "Problems");
+    text(&app_harness, "To check by hand");
+    // The first issue is open, with what to do about it.
+    text(&app_harness, "Why it matters");
+    text(&app_harness, "How to fix it");
+    text(&app_harness, "Where it is");
+
+    let contrast = titles.iter().find(|(id, _)| id == "color-contrast").expect("contrast");
+    app_harness
+        .get_by(|node| node.role() == Role::Button && node.label().is_some_and(|l| l.starts_with(&contrast.1)))
+        .click();
+    settle(&mut app_harness);
+    text(&app_harness, "In a part that most pages share");
+    click(&mut app_harness, Role::Button, "Copy for a ticket");
+    text(&app_harness, "Copied the issue");
+
+    type_into(&mut app_harness, "Filter issues", "no such issue");
+    text(&app_harness, "No issue matches the filter");
+    click(&mut app_harness, Role::Button, "Clear filter");
+    text(&app_harness, "How to fix it");
+
+    // The same tab for a run reopened from History after a restart.
+    drop(app_harness);
+    let mut app = env.app();
+    app.page = Page::History;
+    let mut reopened = harness(app, LARGE, egui::Theme::Light);
+    settle(&mut reopened);
+    reopened.state_mut().open_past_run(control.run_dir.clone());
+    settle(&mut reopened);
+    click(&mut reopened, Role::Tab, "Accessibility");
+    text(&reopened, "How to fix it");
+}
+
+#[test]
+fn a_run_without_the_audit_has_no_accessibility_tab() {
+    let env = Env::new();
+    let mut app = env.app();
+    let _control = runs::finished(&mut app);
+    let mut harness = harness(app, LARGE, egui::Theme::Light);
+    settle(&mut harness);
+    assert!(harness.query_by_role_and_label(Role::Tab, "Accessibility").is_none());
 }
 
 #[test]

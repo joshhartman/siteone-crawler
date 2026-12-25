@@ -126,12 +126,12 @@ pub async fn launch(options: &CoreOptions, executable: &Path) -> CrawlerResult<(
     });
 
     // Forward the crawler's egress controls so browser traffic matches the HTTP path
-    // (otherwise Chromium would bypass --proxy and --resolve entirely).
+    // (otherwise Chromium would bypass --proxy and --resolve entirely). The library adds the dashes.
     if let Some(proxy) = proxy_server_arg(options.proxy.as_deref()) {
-        builder = builder.arg(format!("--proxy-server={}", proxy));
+        builder = builder.arg(format!("proxy-server={}", proxy));
     }
     if let Some(rules) = host_resolver_rules(&options.resolve) {
-        builder = builder.arg(format!("--host-resolver-rules={}", rules));
+        builder = builder.arg(format!("host-resolver-rules={}", rules));
     }
 
     // The Chrome sandbox is the primary containment boundary for untrusted page JS; keep it
@@ -144,7 +144,7 @@ pub async fn launch(options: &CoreOptions, executable: &Path) -> CrawlerResult<(
     // the sandbox, so it is always safe on Linux.
     #[cfg(target_os = "linux")]
     {
-        builder = builder.arg("--disable-dev-shm-usage");
+        builder = builder.arg("disable-dev-shm-usage");
     }
 
     let config = builder

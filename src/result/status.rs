@@ -80,6 +80,12 @@ pub struct Status {
 
     /// Per-URL browser-rendering diagnostics, keyed by uq_id (only populated in --browser mode).
     browser_diagnostics: Mutex<HashMap<String, crate::browser::diagnostics::BrowserDiagnostics>>,
+
+    /// Per-URL accessibility audits, keyed by uq_id (`--accessibility-audit`).
+    accessibility_audits: Mutex<HashMap<String, crate::accessibility::page_audit::PageAudit>>,
+
+    /// The accessibility report of the site, made from the audits after the crawl.
+    accessibility_doc: Mutex<Option<crate::accessibility::doc::AccessibilityDoc>>,
 }
 
 /// How the robots.txt of one origin was fetched. Only `Ok` and `NotFound` say what the file
@@ -149,6 +155,8 @@ impl Status {
             ai_consistency_doc: Mutex::new(None),
             ai_geo_doc: Mutex::new(None),
             browser_diagnostics: Mutex::new(HashMap::new()),
+            accessibility_audits: Mutex::new(HashMap::new()),
+            accessibility_doc: Mutex::new(None),
         }
     }
 
@@ -162,6 +170,42 @@ impl Status {
     /// Get browser-rendering diagnostics for a URL (by uq_id), if any.
     pub fn get_browser_diagnostics(&self, uq_id: &str) -> Option<crate::browser::diagnostics::BrowserDiagnostics> {
         self.browser_diagnostics.lock().ok().and_then(|m| m.get(uq_id).cloned())
+    }
+
+    /// Store the accessibility audit of a rendered page (by uq_id).
+    pub fn add_accessibility_audit(&self, uq_id: &str, audit: crate::accessibility::page_audit::PageAudit) {
+        if let Ok(mut map) = self.accessibility_audits.lock() {
+            map.insert(uq_id.to_string(), audit);
+        }
+    }
+
+    pub fn set_accessibility_doc(&self, doc: crate::accessibility::doc::AccessibilityDoc) {
+        if let Ok(mut slot) = self.accessibility_doc.lock() {
+            *slot = Some(doc);
+        }
+    }
+
+    /// Read the accessibility report in place; `None` when the audit did not run. The report is locked
+    /// meanwhile, so `read` must not ask this status for it, or for its numbers.
+    pub fn with_accessibility_doc<R>(
+        &self,
+        read: impl FnOnce(&crate::accessibility::doc::AccessibilityDoc) -> R,
+    ) -> Option<R> {
+        self.accessibility_doc.lock().ok()?.as_ref().map(read)
+    }
+
+    /// The part of the accessibility report that counts for the score and the CI gate; `None` when
+    /// the audit did not run or could not check anything.
+    pub fn get_accessibility_stats(&self) -> Option<crate::output::output::AccessibilityStats> {
+        self.with_accessibility_doc(|doc| doc.stats()).flatten()
+    }
+
+    /// Move the accessibility audits out, so that their (large) findings are not kept twice.
+    pub fn take_accessibility_audits(&self) -> HashMap<String, crate::accessibility::page_audit::PageAudit> {
+        self.accessibility_audits
+            .lock()
+            .map(|mut map| std::mem::take(&mut *map))
+            .unwrap_or_default()
     }
 
     /// Store the pre-rendered HTML of the AI executive report summary.

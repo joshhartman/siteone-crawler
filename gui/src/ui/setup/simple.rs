@@ -9,7 +9,7 @@ use egui_material_icons::{MaterialIcon, icons};
 use siteone_crawler::options::option_type::OptionType;
 
 use super::editor::{self, Editing};
-use super::{PAGE_MARGIN, ai_panel, ops};
+use super::{PAGE_MARGIN, accessibility, ai_panel, ops};
 use crate::app::App;
 use crate::model::config::{self, Value};
 use crate::model::presets;
@@ -39,6 +39,7 @@ fn preset_icon(name: &str) -> MaterialIcon {
         "Single Page" => icons::ICON_ARTICLE,
         "Large Site Crawl" => icons::ICON_HUB,
         "Sitemap Generator" => icons::ICON_ACCOUNT_TREE,
+        "Accessibility Audit" => icons::ICON_ACCESSIBILITY_NEW,
         _ => icons::ICON_TUNE,
     }
 }
@@ -428,6 +429,7 @@ fn names(fields: &[Field]) -> Vec<&'static str> {
 /// The sections of plain crawl settings (everything but AI), in single-column order.
 #[derive(Clone, Copy)]
 enum Basic {
+    Accessibility,
     Scope,
     Speed,
     Content,
@@ -437,7 +439,8 @@ enum Basic {
 }
 
 impl Basic {
-    const ALL: [Basic; 6] = [
+    const ALL: [Basic; 7] = [
+        Basic::Accessibility,
         Basic::Scope,
         Basic::Speed,
         Basic::Content,
@@ -449,6 +452,7 @@ impl Basic {
     /// The options the section edits (for its "n changed" summary).
     fn options(self) -> Vec<&'static str> {
         match self {
+            Basic::Accessibility => accessibility::options().collect(),
             Basic::Scope => names(SCOPE),
             Basic::Speed => names(SPEED),
             Basic::Content => CONTENT.iter().map(|(name, _)| *name).collect(),
@@ -465,8 +469,16 @@ impl Basic {
 
 /// One of the plain sections. `roomy` is the two-column layout, where the short Content section
 /// starts open.
-fn basic_section(ui: &mut Ui, edit: &mut Editing<'_>, which: Basic, summary: Option<String>, roomy: bool) {
+fn basic_section(
+    ui: &mut Ui,
+    edit: &mut Editing<'_>,
+    custom_audit: &mut bool,
+    which: Basic,
+    summary: Option<String>,
+    roomy: bool,
+) {
     let (id, icon, title, open) = match which {
+        Basic::Accessibility => ("accessibility", icons::ICON_ACCESSIBILITY_NEW, "Accessibility", true),
         Basic::Scope => ("scope", icons::ICON_TRAVEL_EXPLORE, "Scope", true),
         Basic::Speed => ("speed", icons::ICON_SPEED, "Speed", true),
         Basic::Content => ("content", icons::ICON_DOWNLOAD, "Content", roomy),
@@ -479,6 +491,7 @@ fn basic_section(ui: &mut Ui, edit: &mut Editing<'_>, which: Basic, summary: Opt
         Section::new(id, icon, title, summary, open),
         |_| {},
         |ui| match which {
+            Basic::Accessibility => accessibility::show(ui, edit, custom_audit),
             Basic::Scope => {
                 let (before, after) = SCOPE.split_at(SCOPE_ROWS_BEFORE_EXTERNAL.min(SCOPE.len()));
                 rows(ui, edit, before);
@@ -529,6 +542,7 @@ fn sections(app: &mut App, ui: &mut Ui) {
             state: &mut setup.editor,
             dialogs: &**dialogs,
         };
+        let custom = &mut setup.custom_audit;
         if two_columns {
             ui.scope(|ui| {
                 // The gutter between the columns only: the columns keep the normal spacing.
@@ -539,17 +553,17 @@ fn sections(app: &mut App, ui: &mut Ui) {
                         left.spacing_mut().item_spacing.x = spacing;
                         right.spacing_mut().item_spacing.x = spacing;
                         for which in [Basic::Scope, Basic::Content, Basic::Access] {
-                            basic_section(left, &mut edit, which, summary(which), true);
+                            basic_section(left, &mut edit, custom, which, summary(which), true);
                         }
-                        for which in [Basic::Speed, Basic::Exports, Basic::Browser] {
-                            basic_section(right, &mut edit, which, summary(which), true);
+                        for which in [Basic::Accessibility, Basic::Speed, Basic::Exports, Basic::Browser] {
+                            basic_section(right, &mut edit, custom, which, summary(which), true);
                         }
                     }
                 });
             });
         } else {
             for which in Basic::ALL {
-                basic_section(ui, &mut edit, which, summary(which), false);
+                basic_section(ui, &mut edit, custom, which, summary(which), false);
             }
         }
     }

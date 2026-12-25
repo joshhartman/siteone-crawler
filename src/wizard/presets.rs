@@ -28,6 +28,7 @@ pub struct Preset {
     pub add_random_query_params: bool,
     pub allowed_domains_for_external_files: Option<&'static str>,
     pub hide_columns: Option<&'static str>,
+    pub accessibility_audit: bool,
 }
 
 impl fmt::Display for Preset {
@@ -62,6 +63,7 @@ pub const PRESETS: &[Preset] = &[
         add_random_query_params: false,
         allowed_domains_for_external_files: None,
         hide_columns: Some("cache"),
+        accessibility_audit: false,
     },
     // 2. SEO Analysis — metadata, headings, OpenGraph
     Preset {
@@ -88,6 +90,7 @@ pub const PRESETS: &[Preset] = &[
         add_random_query_params: false,
         allowed_domains_for_external_files: None,
         hide_columns: Some("cache"),
+        accessibility_audit: false,
     },
     // 3. Performance Test — realistic timing, no cache
     Preset {
@@ -114,6 +117,7 @@ pub const PRESETS: &[Preset] = &[
         add_random_query_params: false,
         allowed_domains_for_external_files: None,
         hide_columns: None,
+        accessibility_audit: false,
     },
     // 4. Security Check — headers, SSL/TLS, CSP
     Preset {
@@ -140,6 +144,7 @@ pub const PRESETS: &[Preset] = &[
         add_random_query_params: false,
         allowed_domains_for_external_files: None,
         hide_columns: Some("cache"),
+        accessibility_audit: false,
     },
     // 5. Offline Clone — full site download
     Preset {
@@ -166,6 +171,7 @@ pub const PRESETS: &[Preset] = &[
         add_random_query_params: false,
         allowed_domains_for_external_files: Some("*"),
         hide_columns: Some("cache"),
+        accessibility_audit: false,
     },
     // 6. Markdown Export — content for AI/docs
     Preset {
@@ -192,6 +198,7 @@ pub const PRESETS: &[Preset] = &[
         add_random_query_params: false,
         allowed_domains_for_external_files: None,
         hide_columns: Some("cache"),
+        accessibility_audit: false,
     },
     // 7. Stress Test — high concurrency load testing with cache busting
     Preset {
@@ -218,6 +225,7 @@ pub const PRESETS: &[Preset] = &[
         add_random_query_params: true,
         allowed_domains_for_external_files: None,
         hide_columns: Some("cache"),
+        accessibility_audit: false,
     },
     // 8. Single Page — deep dive on one URL
     Preset {
@@ -244,6 +252,7 @@ pub const PRESETS: &[Preset] = &[
         add_random_query_params: false,
         allowed_domains_for_external_files: None,
         hide_columns: None,
+        accessibility_audit: false,
     },
     // 9. Large Site Crawl — optimized for scale
     Preset {
@@ -270,6 +279,7 @@ pub const PRESETS: &[Preset] = &[
         add_random_query_params: false,
         allowed_domains_for_external_files: None,
         hide_columns: Some("cache"),
+        accessibility_audit: false,
     },
     // 10. Sitemap Generator — HTML-only crawl that writes both sitemap formats
     Preset {
@@ -296,8 +306,37 @@ pub const PRESETS: &[Preset] = &[
         add_random_query_params: false,
         allowed_domains_for_external_files: None,
         hide_columns: Some("cache"),
+        accessibility_audit: false,
     },
-    // 11. Custom — power users
+    // 11. Accessibility Audit — WCAG, ADA, Section 508
+    Preset {
+        name: "Accessibility Audit",
+        description: "WCAG, ADA and Section 508 checks with fixes for each issue",
+        workers: 3,
+        timeout: 5,
+        max_reqs_per_sec: 10,
+        max_visited_urls: 10000,
+        // The browser loads these itself; the crawler only needs the pages and the documents.
+        disable_javascript: true,
+        disable_styles: true,
+        disable_fonts: true,
+        disable_images: true,
+        disable_files: false,
+        single_page: false,
+        offline_export_dir: None,
+        markdown_export_dir: None,
+        sitemap_xml_file: None,
+        sitemap_txt_file: None,
+        http_cache_enabled: true,
+        result_storage_file: false,
+        extra_columns: None,
+        ignore_robots_txt: false,
+        add_random_query_params: false,
+        allowed_domains_for_external_files: None,
+        hide_columns: None,
+        accessibility_audit: true,
+    },
+    // 12. Custom — power users
     Preset {
         name: "Custom",
         description: "Start from defaults and configure every option manually",
@@ -322,6 +361,7 @@ pub const PRESETS: &[Preset] = &[
         add_random_query_params: false,
         allowed_domains_for_external_files: None,
         hide_columns: None,
+        accessibility_audit: false,
     },
 ];
 
@@ -351,6 +391,7 @@ pub struct WizardState {
     pub allowed_domains_for_external_files: Option<String>,
     pub hide_columns: Option<String>,
     pub extra_columns: Option<String>,
+    pub accessibility_audit: bool,
     pub http_auth: Option<String>,
     pub proxy: Option<String>,
 }
@@ -382,6 +423,7 @@ impl WizardState {
             allowed_domains_for_external_files: preset.allowed_domains_for_external_files.map(String::from),
             hide_columns: preset.hide_columns.map(String::from),
             extra_columns: preset.extra_columns.map(String::from),
+            accessibility_audit: preset.accessibility_audit,
             http_auth: None,
             proxy: None,
         }
@@ -414,6 +456,11 @@ impl WizardState {
         // Scope
         if self.single_page {
             args.push("--single-page".to_string());
+        }
+
+        // Turns the browser on by itself
+        if self.accessibility_audit {
+            args.push("--accessibility-audit".to_string());
         }
 
         // Content filtering
@@ -521,8 +568,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn preset_count_is_11() {
-        assert_eq!(PRESETS.len(), 11);
+    fn preset_count_is_12() {
+        assert_eq!(PRESETS.len(), 12);
     }
 
     #[test]
@@ -537,6 +584,15 @@ mod tests {
         let argv = state.build_argv();
         assert_eq!(argv[0], "siteone-crawler");
         assert_eq!(argv[1], "--url='https://example.com'");
+    }
+
+    #[test]
+    fn the_accessibility_preset_audits_pages_and_documents() {
+        let preset = PRESETS.iter().find(|p| p.name == "Accessibility Audit").unwrap();
+        let argv = WizardState::from_preset(preset).build_argv();
+        assert!(argv.contains(&"--accessibility-audit".to_string()));
+        assert!(argv.contains(&"--disable-images".to_string()));
+        assert!(!argv.contains(&"--disable-files".to_string()));
     }
 
     #[test]

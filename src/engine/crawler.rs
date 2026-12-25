@@ -597,7 +597,7 @@ impl Crawler {
             None
         };
 
-        let http_response = match http_response {
+        let mut http_response = match http_response {
             Some(skipped) => skipped,
             None => {
                 let port = parsed_url.port.unwrap_or(if scheme == "https" { 443 } else { 80 });
@@ -907,6 +907,9 @@ impl Crawler {
             st.add_visited_url(visited_url.clone(), body.as_deref(), Some(&http_response.headers));
             if let Some(diag) = &http_response.browser_diagnostics {
                 st.add_browser_diagnostics(&parsed_url_uq_id, diag.clone());
+            }
+            if let Some(audit) = http_response.accessibility.take() {
+                st.add_accessibility_audit(&parsed_url_uq_id, audit);
             }
         }
 
@@ -1629,7 +1632,7 @@ impl Crawler {
     }
 
     /// Check if two hosts are www/non-www equivalents
-    fn hosts_are_www_equivalent(host_a: &str, host_b: &str) -> bool {
+    pub(crate) fn hosts_are_www_equivalent(host_a: &str, host_b: &str) -> bool {
         if host_a == host_b {
             return true;
         }
@@ -1639,7 +1642,7 @@ impl Crawler {
     }
 
     /// Check if an external domain is allowed for whole-domain crawling
-    fn is_external_domain_allowed_for_crawling(
+    pub(crate) fn is_external_domain_allowed_for_crawling(
         domain: &str,
         initial_parsed_url: &ParsedUrl,
         allowed_domains: &[String],

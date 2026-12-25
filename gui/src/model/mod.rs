@@ -1,5 +1,6 @@
 //! The model layer: pure data and logic, no UI, no child processes.
 
+pub mod accessibility;
 pub mod config;
 pub mod console;
 pub mod coverage;
