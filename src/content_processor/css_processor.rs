@@ -9,7 +9,7 @@ use once_cell::sync::Lazy;
 use regex::Regex;
 
 use crate::content_processor::base_processor::{
-    ProcessorConfig, StoredUrlFn, convert_url_to_relative, is_relevant, is_stored_as_image,
+    ProcessorConfig, StoredUrlFn, convert_url_to_relative, is_relevant, is_stored_as_file, is_stored_as_image,
 };
 use crate::content_processor::content_processor::ContentProcessor;
 use crate::content_processor::html_processor::{InlineCss, inline_css, is_inline_css};
@@ -169,8 +169,9 @@ fn offset_as_written(after_reference: &[(usize, usize)], in_css: usize) -> usize
 /// requests (`CssProcessor::add_css_urls`). In CSS (`is_css`: a stylesheet, the text of a
 /// `<style>` element or the decoded value of a `style` attribute) that is the URL of every
 /// `url()` outside its comments and strings, in other text (a whole HTML page, where the pattern
-/// also matches script and prose) only one with an image, font or CSS extension.
-fn offline_urls(text: &str, is_css: bool) -> Vec<Range<usize>> {
+/// also matches script and prose) only one with an image, font or CSS extension. There a `url()`
+/// may also name another file that the export stored for another reference (`is_stored_file`).
+fn offline_urls(text: &str, is_css: bool, is_stored_file: impl Fn(&str) -> bool) -> Vec<Range<usize>> {
     let not_css = if is_css {
         css_comments_and_strings(text)
     } else {
@@ -202,7 +203,13 @@ fn offline_urls(text: &str, is_css: bool) -> Vec<Range<usize>> {
         // crawl requests, `new URL(location.href)` is not
         let has_known_extension =
             RE_IS_IMAGE.is_match(found_url) || RE_IS_FONT.is_match(found_url) || RE_IS_CSS.is_match(found_url);
-        if is_css || has_known_extension {
+        // `url(` as CSS writes it, not the end of a longer name: `getUrl("/page")` and
+        // `new URL("/page")` are calls of script
+        let is_url_token = || {
+            text[whole.start()..].starts_with("url(")
+                && !text[..whole.start()].ends_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        };
+        if is_css || has_known_extension || (is_url_token() && is_stored_file(found_url)) {
             urls.push(found.range());
         }
     }
@@ -401,7 +408,7 @@ impl ContentProcessor for CssProcessor {
             // An attribute value is CSS once its character references are decoded
             let decoded = (part.is_attribute && written.contains('&')).then(|| decode_style_attribute(written));
             let css_text = decoded.as_ref().map_or(written, |(css_text, _)| css_text.as_str());
-            for mut found in offline_urls(css_text, true) {
+            for mut found in offline_urls(css_text, true, |_| false) {
                 let found_url = &css_text[found.clone()];
                 let mut relative_url = relative(found_url);
                 if let Some((_, after_reference)) = &decoded {
@@ -422,7 +429,8 @@ impl ContentProcessor for CssProcessor {
             }
         }
         if is_page {
-            for found in offline_urls(content, false) {
+            let is_stored_file = |found_url: &str| is_stored_as_file(url, found_url, &self.config);
+            for found in offline_urls(content, false, is_stored_file) {
                 if !is_inline_css(&css, found.start) {
                     let relative_url = relative(&content[found.clone()]);
                     urls.push((found, relative_url));
@@ -1073,6 +1081,36 @@ mod tests {
              el.style.cursor = \"url(/bg/in-script)\";</script>\n\
              </head><body><div style=\"background:url(../bg/inline.html)\"></div>\n\
              <p>Use url(/path-in-prose) in CSS.</p></body></html>"
+        );
+    }
+
+    #[test]
+    fn a_url_in_script_or_other_text_is_rewritten_when_its_target_is_a_stored_file() {
+        use crate::content_processor::base_processor::StoredUrl;
+
+        // A file the export stored for another reference, whatever its extension. Only a real
+        // lower-case `url(` counts, and a page or a redirect is no file.
+        let mut config = make_config();
+        let stored_url: StoredUrlFn = std::sync::Arc::new(|url: &str| match url {
+            "https://example.com/cur/hand.cur" => Some(StoredUrl::Content(ContentTypeId::Other)),
+            "https://example.com/bg/extless" => Some(StoredUrl::Content(ContentTypeId::Image)),
+            "https://example.com/page2" => Some(StoredUrl::Content(ContentTypeId::Html)),
+            "https://example.com/moved" => Some(StoredUrl::Redirect("https://example.com/cur/hand.cur".to_string())),
+            _ => None,
+        });
+        config.stored_url = Some(stored_url);
+        let html = "<div data-cur=\"url(/cur/hand.cur)\" data-bg='url( \"/bg/extless\" )'></div>\n\
+                    <script>el.style.cursor = \"url(/cur/hand.cur), auto\"; var m = \"url(/page2)\"; var r = \"url(/moved)\";\n\
+                    var a = getUrl(\"/cur/hand.cur\"); var b = geturl(\"/cur/hand.cur\"); var c = new URL(\"/cur/hand.cur\");\n\
+                    var d = \"URL(/cur/hand.cur)\"; var e = _url(/cur/hand.cur); var f = x-url(/cur/hand.cur);\n\
+                    var g = Url(/bg/extless); var h = \"url(/cur/unknown.cur)\"; var i = new URL(location.href);</script>";
+        assert_eq!(
+            offline_with(config, ContentTypeId::Html, "https://example.com/dir/page.html", html),
+            "<div data-cur=\"url(../cur/hand.cur)\" data-bg='url( \"../bg/extless.jpg\" )'></div>\n\
+             <script>el.style.cursor = \"url(../cur/hand.cur), auto\"; var m = \"url(/page2)\"; var r = \"url(/moved)\";\n\
+             var a = getUrl(\"/cur/hand.cur\"); var b = geturl(\"/cur/hand.cur\"); var c = new URL(\"/cur/hand.cur\");\n\
+             var d = \"URL(/cur/hand.cur)\"; var e = _url(/cur/hand.cur); var f = x-url(/cur/hand.cur);\n\
+             var g = Url(/bg/extless); var h = \"url(/cur/unknown.cur)\"; var i = new URL(location.href);</script>"
         );
     }
 

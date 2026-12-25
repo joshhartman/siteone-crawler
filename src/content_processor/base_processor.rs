@@ -233,16 +233,29 @@ fn stored_target(url: &ParsedUrl, config: &ProcessorConfig) -> Option<ParsedUrl>
     Some(url.clone())
 }
 
-/// Whether the crawler stored what `reference`, found in the file at `base_url`, leads to as an
-/// image: the offline exporter names such a file like the target of an `<img src>`.
-pub fn is_stored_as_image(base_url: &ParsedUrl, reference: &str, config: &ProcessorConfig) -> bool {
-    let Some(stored_url) = config.stored_url.as_ref() else {
-        return false;
-    };
+/// The content type the crawler stored for what `reference`, found in the file at `base_url`,
+/// leads to. `None` for a redirect, for a URL it did not store and without a lookup.
+fn stored_content_type(base_url: &ParsedUrl, reference: &str, config: &ProcessorConfig) -> Option<ContentTypeId> {
+    let stored_url = config.stored_url.as_ref()?;
     // Resolved as the crawl resolved it, to the form of the lookup's keys
     let absolute = utils::get_absolute_url_by_base_url(&base_url.get_full_url(true, false), reference);
     let key = ParsedUrl::parse(&absolute, None).get_full_url(true, false);
-    stored_url(&key) == Some(StoredUrl::Content(ContentTypeId::Image))
+    match stored_url(&key)? {
+        StoredUrl::Content(content_type) => Some(content_type),
+        StoredUrl::Redirect(_) => None,
+    }
+}
+
+/// Whether the crawler stored what `reference`, found in the file at `base_url`, leads to as an
+/// image: the offline exporter names such a file like the target of an `<img src>`.
+pub fn is_stored_as_image(base_url: &ParsedUrl, reference: &str, config: &ProcessorConfig) -> bool {
+    stored_content_type(base_url, reference, config) == Some(ContentTypeId::Image)
+}
+
+/// Whether the crawler stored what `reference`, found in the file at `base_url`, leads to as a
+/// file that is not an HTML page (an image, a font, a cursor, a download, ...).
+pub fn is_stored_as_file(base_url: &ParsedUrl, reference: &str, config: &ProcessorConfig) -> bool {
+    stored_content_type(base_url, reference, config).is_some_and(|content_type| content_type != ContentTypeId::Html)
 }
 
 /// Convert a URL to a relative path for offline use, following the offline-export options of `config`.

@@ -4547,6 +4547,70 @@ fn a_css_url_that_starts_with_a_non_breaking_space_is_requested_with_it() {
     }
 }
 
+/// In script and in other attributes a `url()` is rewritten when it has an image, font or CSS
+/// extension, and also when it names another file the export stored (here a cursor, stored
+/// through a link). What only looks like one stays as written: `new URL(…)`, `getUrl(…)`, and a
+/// `url()` whose target is a page.
+#[test]
+fn a_url_in_script_leads_to_a_file_the_export_stored_for_another_reference() {
+    let tmp = TempDir::new("offline-script-url-stored-file");
+    let server = RecordingServer::start(vec![
+        Route {
+            path: "/",
+            headers: vec![("Content-Type", "text/html; charset=utf-8".to_string())],
+            body: br#"<html><head><title>Home</title></head>
+<body><h1>Home</h1><a href="/cur/hand.cur">Cursor</a> <a href="/page2">Page 2</a>
+<div data-cur="url(/cur/hand.cur)" data-page="url(/page2)">x</div>
+<script>el.style.cursor = "url(/cur/hand.cur), auto";
+var u = new URL(location.href); var p = new URL("/page2"); var g = getUrl("/page2"); var c = getUrl("/cur/hand.cur");
+var b = URL.createObjectURL(blob); var m = "url(/page2)"; var n = "URL(/cur/hand.cur)";</script>
+</body></html>"#
+                .to_vec(),
+        },
+        Route {
+            path: "/cur/hand.cur",
+            headers: vec![("Content-Type", "application/octet-stream".to_string())],
+            body: b"cursor".to_vec(),
+        },
+        Route {
+            path: "/page2",
+            headers: vec![("Content-Type", "text/html; charset=utf-8".to_string())],
+            body: b"<html><head><title>Page 2</title></head><body><h1>Page 2</h1></body></html>".to_vec(),
+        },
+    ]);
+    let export = tmp.path.join("export");
+
+    let output = run_crawler(&[
+        NO_CONFIG_FILE,
+        &format!("--url={}", server.url()),
+        LOCAL_ANALYZERS,
+        "--http-cache-dir=",
+        &format!("--offline-export-dir={}", export.display()),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // Both targets are stored, so the page is left as written only where it is not a file
+    assert_eq!(
+        std::fs::read(export.join("cur/hand.cur")).ok().as_deref(),
+        Some(&b"cursor"[..])
+    );
+    assert!(export.join("page2.html").is_file(), "{:?}", exported_files(&export));
+    let index = std::fs::read_to_string(export.join("index.html")).expect("index.html");
+    for expected in [
+        r#"<div data-cur="url(cur/hand.cur)" data-page="url(/page2)">"#,
+        r#"<script>el.style.cursor = "url(cur/hand.cur), auto";"#,
+        r#"var u = new URL(location.href); var p = new URL("/page2"); var g = getUrl("/page2"); var c = getUrl("/cur/hand.cur");"#,
+        r#"var b = URL.createObjectURL(blob); var m = "url(/page2)"; var n = "URL(/cur/hand.cur)";</script>"#,
+    ] {
+        assert!(index.contains(expected), "missing {expected} in {index}");
+    }
+}
+
 /// A `url()` inside a CSS comment or a CSS string is not a file: the crawl does not request it,
 /// and the offline export leaves it as written in a stylesheet, in a `<style>` element and in a
 /// style attribute. The `url()` after it leads to the stored file.
