@@ -137,12 +137,29 @@ fn offset_as_written(after_reference: &[(usize, usize)], in_css: usize) -> usize
 /// Where the URLs that the offline export rewrites stand in `text`, in order: those the crawl
 /// requests (`CssProcessor::add_css_urls`). In CSS (`is_css`: a stylesheet, the text of a
 /// `<style>` element or the decoded value of a `style` attribute) that is the URL of every
-/// `url()`, in other text (a whole HTML page, where the pattern also matches script and prose)
-/// only one with an image, font or CSS extension.
+/// `url()` outside its comments and strings, in other text (a whole HTML page, where the pattern
+/// also matches script and prose) only one with an image, font or CSS extension.
 fn offline_urls(text: &str, is_css: bool) -> Vec<Range<usize>> {
+    let not_css = if is_css {
+        css_comments_and_strings(text)
+    } else {
+        Vec::new()
+    };
+
     let mut urls = Vec::new();
-    for caps in RE_CSS_URL_OFFLINE.captures_iter(text) {
-        let Some(found) = caps.get(2) else { continue };
+    let mut position = 0;
+    while let Some(caps) = RE_CSS_URL_OFFLINE.captures_at(text, position) {
+        let (Some(whole), Some(found)) = (caps.get(0), caps.get(2)) else {
+            break;
+        };
+        position = whole.end();
+        // As in `add_css_urls`: a match that starts in a comment or a string is text, and the
+        // search goes on right after the comment or string, where a real `url()` may stand
+        let next = not_css.partition_point(|range| range.end <= whole.start());
+        if let Some(range) = not_css.get(next).filter(|range| range.start <= whole.start()) {
+            position = range.end;
+            continue;
+        }
         let found_url = found.as_str();
 
         // If data URI, anchor, or non-requestable resource, skip
@@ -1060,6 +1077,52 @@ mod tests {
         assert_eq!(
             offline_with(no_url_rewriting, ContentTypeId::Html, page, as_written),
             as_written
+        );
+    }
+
+    #[test]
+    fn a_url_inside_a_css_comment_or_string_is_not_rewritten_for_offline() {
+        // What the crawl does not request is not rewritten. A `url()` after a comment or a
+        // string is a file, also when a `url(` in the comment or string is not closed there,
+        // and so is `url("…")` itself.
+        let css = "/* .old{background:url(/img/old.png)} */ a:after{content:\"url(/img/in-string.png)\"} \
+                   b:after{content:'url( /img/in-single.png )'} c{background:url(/img/after.png)}\n\
+                   /*url(*/d{background:url(/img/after-comment.png)}\n\
+                   e:after{content:\"url(\"}f{background:url(/img/after-string.png)}\n\
+                   g{background:url(\"/img/quoted.png\")} /* h{background:url(/img/unterminated.png)}";
+        let exported = "/* .old{background:url(/img/old.png)} */ a:after{content:\"url(/img/in-string.png)\"} \
+                        b:after{content:'url( /img/in-single.png )'} c{background:url(../img/after.png)}\n\
+                        /*url(*/d{background:url(../img/after-comment.png)}\n\
+                        e:after{content:\"url(\"}f{background:url(../img/after-string.png)}\n\
+                        g{background:url(\"../img/quoted.png\")} /* h{background:url(/img/unterminated.png)}";
+        assert_eq!(
+            offline(ContentTypeId::Stylesheet, "https://example.com/css/style.css", css),
+            exported
+        );
+        let page = "https://example.com/dir/page.html";
+        assert_eq!(
+            offline(ContentTypeId::Html, page, &format!("<style>{css}</style>")),
+            format!("<style>{exported}</style>")
+        );
+
+        // A style attribute, as written and decoded
+        let html = "<div style=\"/* url(/img/old.png) */ content:'url(/img/in-string.png)'; background:url(/img/a.png)\">\
+                    </div><div style=\"/* url(/img/old.png) */ content:&quot;url(/img/in-string.png)&quot;; \
+                    background:url(&quot;/img/a.png&quot;)\"></div>";
+        assert_eq!(
+            offline(ContentTypeId::Html, page, html),
+            "<div style=\"/* url(/img/old.png) */ content:'url(/img/in-string.png)'; background:url(../img/a.png)\">\
+             </div><div style=\"/* url(/img/old.png) */ content:&quot;url(/img/in-string.png)&quot;; \
+             background:url(&quot;../img/a.png&quot;)\"></div>"
+        );
+
+        // Script and other text are not CSS: the crawl requests these
+        let html = "<script>/* x */ el.style.background = \"url(/img/hero.jpg)\"; /* url(/img/s.png) */</script>\
+                    <p>\"url(/img/p.png)\"</p>";
+        assert_eq!(
+            offline(ContentTypeId::Html, page, html),
+            "<script>/* x */ el.style.background = \"url(../img/hero.jpg)\"; /* url(../img/s.png) */</script>\
+             <p>\"url(../img/p.png)\"</p>"
         );
     }
 

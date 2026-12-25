@@ -4386,6 +4386,77 @@ fn a_css_url_with_a_literal_character_reference_leads_to_its_exported_file() {
     }
 }
 
+/// A `url()` inside a CSS comment or a CSS string is not a file: the crawl does not request it,
+/// and the offline export leaves it as written in a stylesheet, in a `<style>` element and in a
+/// style attribute. The `url()` after it leads to the stored file.
+#[test]
+fn a_url_inside_a_css_comment_or_string_stays_as_written_in_the_export() {
+    let tmp = TempDir::new("offline-css-comment-string");
+    let server = RecordingServer::start(vec![
+        Route {
+            path: "/",
+            headers: vec![("Content-Type", "text/html; charset=utf-8".to_string())],
+            body: br#"<html><head><title>Home</title><link rel="stylesheet" href="/css/style.css">
+<style>/* h1{background:url(/img/old.png)} */ h1{background:url(/img/a.png)}</style></head>
+<body><h1>Home</h1><p style="/* url(/img/old.png) */ content:'url(/img/text.png)'; background:url(/img/a.png)">x</p>
+</body></html>"#
+                .to_vec(),
+        },
+        Route {
+            path: "/css/style.css",
+            headers: vec![("Content-Type", "text/css".to_string())],
+            body: br#"/* .old{background:url(/img/old.png)} */ a:after{content:"url(/img/text.png)"} body{background:url(/img/a.png)}"#
+                .to_vec(),
+        },
+        Route {
+            path: "/img/a.png",
+            headers: vec![("Content-Type", "image/png".to_string())],
+            body: PNG_1X1.to_vec(),
+        },
+    ]);
+    let export = tmp.path.join("export");
+
+    let output = run_crawler(&[
+        NO_CONFIG_FILE,
+        &format!("--url={}", server.url()),
+        LOCAL_ANALYZERS,
+        "--http-cache-dir=",
+        &format!("--offline-export-dir={}", export.display()),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let heads = server.requests();
+    let images: Vec<&str> = heads
+        .iter()
+        .filter_map(|head| head.split_whitespace().nth(1))
+        .filter(|target| target.starts_with("/img/"))
+        .collect();
+    assert_eq!(images, ["/img/a.png"], "{heads:#?}");
+    assert_eq!(
+        std::fs::read(export.join("img/a.png")).ok().as_deref(),
+        Some(&PNG_1X1[..]),
+        "img/a.png is stored"
+    );
+
+    let css = std::fs::read_to_string(export.join("css/style.css")).expect("css/style.css");
+    assert_eq!(
+        css,
+        r#"/* .old{background:url(/img/old.png)} */ a:after{content:"url(/img/text.png)"} body{background:url(../img/a.png)}"#
+    );
+    let index = std::fs::read_to_string(export.join("index.html")).expect("index.html");
+    for expected in [
+        "<style>/* h1{background:url(/img/old.png)} */ h1{background:url(img/a.png)}</style>",
+        r#"<p style="/* url(/img/old.png) */ content:'url(/img/text.png)'; background:url(img/a.png)">"#,
+    ] {
+        assert!(index.contains(expected), "missing {expected} in {index}");
+    }
+}
+
 /// An attribute value is decoded once: `href="/p.html?x=1&amp;amp;y=2"` is the URL
 /// `/p.html?x=1&amp;y=2`, which is requested like that, and the exported link leads to the page
 /// stored for it.
