@@ -755,7 +755,8 @@ pub fn url_scheme(url: &str) -> Option<&str> {
 
 /// Whether `url` has a scheme other than `http://` or `https://` (`mailto:`, `tel:`, `data:`,
 /// `android-app://`, ...): the crawl never requests such a URL and the exports leave it as written.
-/// `http:x`, without a slash after the colon, counts as one too.
+/// `http:x`, without a slash after the colon, is treated as one too. That is a known gap, not
+/// what a browser does: on a page of the same scheme it follows `http:x` as the relative path `x`.
 pub fn has_non_http_scheme(url: &str) -> bool {
     let Some(scheme) = url_scheme(url) else {
         return false;
@@ -1520,6 +1521,7 @@ mod tests {
             "tel:+15551234567",
             "MAILTO:a@example.com",
             "localhost:8080/x",
+            // The crawler's rule, not a browser's: on an http page it follows this as the path `x`
             "http:x",
         ] {
             if is_href_for_requestable_resource(href) {

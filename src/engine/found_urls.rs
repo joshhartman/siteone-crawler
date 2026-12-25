@@ -219,6 +219,8 @@ mod tests {
             }
         }
         for url in [
+            // The crawler's rule, not a browser's: on a page of the same scheme a browser follows
+            // these three as the relative path `x` (a known gap)
             "http:x",
             "https:x",
             "HTTP:x",

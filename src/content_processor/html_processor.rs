@@ -2279,7 +2279,9 @@ mod tests {
     #[test]
     fn a_link_that_only_resembles_a_scheme_is_converted_offline_as_before() {
         // Pins the offline form of values next to the scheme rule: `http:x` (no slash) is left as
-        // written, the others are an http URL or a relative path and are converted.
+        // written, the others are an http URL or a relative path and are converted. For `http:x`
+        // that is the crawler's rule, which does not request it either: on an http page a browser
+        // follows it as the relative path `x`.
         let processor = HtmlProcessor::new(make_config());
         let mut converted = Vec::new();
         for page in ["https://example.com/", "https://example.com/blog/"] {

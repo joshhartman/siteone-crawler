@@ -459,7 +459,9 @@ impl HttpClient {
     /// of the key when the request actually carries them (`with_credentials`, the scope decision), so
     /// authenticated and anonymous responses never share an entry; a request without credentials
     /// has the same key as in earlier versions. The `Origin` header is not part of the key; a
-    /// request sent without it has the same key as in earlier versions.
+    /// request sent without it has the same key as in earlier versions. An answer that varies by
+    /// `Origin` is therefore stored once per URL, and the last real request wins (`Vary` is not
+    /// honoured).
     fn get_cache_key(
         &self,
         host: &str,

@@ -1020,6 +1020,7 @@ mod tests {
             "web+app:x",
             "ftp://127.0.0.1/x",
             "data:image/png;base64,AAAA",
+            // Left as written like the crawl leaves it out; a browser follows it as the path `x`
             "http:x",
             "#frag",
         ];
@@ -1052,18 +1053,24 @@ mod tests {
              d{background:url(../img/d.38609a28ef.png)} e{background:url(data:image/png;base64,AAAA)} f{fill:url(#frag)} \
              g{background:url(../img/g.png)} @import url(../css/h.css);"
         );
+        let page = "https://example.com/dir/page.html";
+        assert_eq!(
+            offline(ContentTypeId::Html, page, &format!("<style>{css}</style>")),
+            "<style>a{background:url(../img/a.png)} b{background:url(\"../img/b.png\")} c{background:url('../img/c.png')} \
+             d{background:url(../img/d.38609a28ef.png)} e{background:url(data:image/png;base64,AAAA)} \
+             f{fill:url(#frag)} g{background:url(../img/g.png)} @import url(../css/h.css);</style>"
+        );
+        // A style attribute: the whole CSS is its value (no quote of the attribute's kind in it),
+        // and no target has an extension, so only reading the value as CSS rewrites them
         assert_eq!(
             offline(
                 ContentTypeId::Html,
-                "https://example.com/dir/page.html",
-                &format!("<style>{css}</style><div style='{css}'></div>")
+                page,
+                "<div style=\"background:url(/img/a),url('/img/b'),url(/img/d?v=1),url(data:image/png;base64,AAAA),\
+                 url(#frag),url(../img/g)\"></div>"
             ),
-            "<style>CSS</style><div style='CSS'></div>".replace(
-                "CSS",
-                "a{background:url(../img/a.png)} b{background:url(\"../img/b.png\")} c{background:url('../img/c.png')} \
-                 d{background:url(../img/d.38609a28ef.png)} e{background:url(data:image/png;base64,AAAA)} \
-                 f{fill:url(#frag)} g{background:url(../img/g.png)} @import url(../css/h.css);"
-            )
+            "<div style=\"background:url(../img/a.html),url('../img/b.html'),url(../img/d.38609a28ef.html),\
+             url(data:image/png;base64,AAAA),url(#frag),url(../img/g.html)\"></div>"
         );
     }
 

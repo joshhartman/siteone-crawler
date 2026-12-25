@@ -520,6 +520,7 @@ mod tests {
                 "web+app:x",
                 "ftp://127.0.0.1/x",
                 "DATA:text/plain,x",
+                // Left as written like the crawl leaves it out; a browser follows it as the path `x`
                 "http:x",
             ] {
                 let converted = convert_url_to_relative(&base, url, None, &config(preserve_urls, false));

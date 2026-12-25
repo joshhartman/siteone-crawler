@@ -1557,8 +1557,11 @@ fn a_link_and_a_start_url_share_one_http_cache_entry() {
     );
 }
 
-/// A second crawl with the same settings reads every URL from the HTTP cache, whatever the
-/// timing of the workers was in either crawl.
+/// A second crawl with the same settings reads every URL from the HTTP cache. A guard only:
+/// whether a request carries `Origin` depends on the timing of the workers, so with `Origin` in
+/// the cache key this test fails only when that timing differs between its two crawls, which is
+/// rare. The proof that does not depend on timing is
+/// `a_link_and_a_start_url_share_one_http_cache_entry`, with `--workers=1`.
 #[test]
 fn a_repeated_crawl_reads_every_url_from_the_http_cache() {
     let tmp = TempDir::new("cache-repeat");
@@ -4135,10 +4138,12 @@ fn stylesheet_urls_written_with_whitespace_lead_to_the_exported_files() {
     assert_eq!(dangling_references(&export), Vec::<String>::new());
 }
 
-/// An image on a URL without an extension is stored like an `<img src>` target (`img/pattern.jpg`),
-/// and a `url()` of a stylesheet, of a `<style>` element or of a style attribute leads to that
-/// file, in both layouts of the export. A target stored as something else keeps its `.html` name,
-/// and one that answers 404 stays a link to nothing.
+/// An image on a URL without an extension is stored like an `<img src>` target, and a `url()` of
+/// a stylesheet, of a `<style>` element or of a style attribute leads to that file. In the flat
+/// layout the file is `img/pattern.jpg`, and the link used to name `img/pattern.html`. With
+/// `--offline-export-preserve-url-structure` the file is `img/pattern/index.html` and was linked
+/// before too: that half is kept as a guard and does not fail without the fix. A target stored as
+/// something else keeps its `.html` name, and one that answers 404 stays a link to nothing.
 #[test]
 fn a_stylesheet_links_an_extensionless_image_to_its_stored_file() {
     let url_targets = |text: &str| -> Vec<String> {

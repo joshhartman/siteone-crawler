@@ -415,7 +415,9 @@ views show what is still broken.
   with the same settings reads the retried answer from the cache: the key is the request (host,
   port, scheme, URL, method, User-Agent, `Accept`, `Accept-Encoding` and the credentials that were
   sent), not the `Origin` header, so the child's request and the crawl's request for one URL share
-  one entry — a page found as a link as well as an image or the start page. Two exceptions: with
+  one entry — a page found as a link as well as an image or the start page. An answer that varies
+  by `Origin` is stored once per URL, and the last real request wins (`Vary` is not honoured).
+  Two exceptions: with
   `--add-random-query-params` no request has the URL of an earlier one, so nothing is reused; and a
   retry that found an entry less than a second old ran with the cache off and stored nothing, so the
   later crawl reuses that entry — a stored 404 or 403 for the cache's lifetime (`--http-cache-ttl`,
