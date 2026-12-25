@@ -1224,7 +1224,16 @@ impl Crawler {
                 continue;
             }
 
-            let parsed_url_for_queue = ParsedUrl::parse(&url_for_queue, Some(source_url));
+            // The request is built by `Url::join` (`queue_form`), which reads a backslash as a slash,
+            // as a browser does for a link: `/\host/x` is `//host/x`. Such a URL is judged as the
+            // URL it resolves to, so that its host is checked like that of any other external URL.
+            let parsed_url_for_queue = if url_for_queue.contains('\\') {
+                let resolved =
+                    utils::get_absolute_url_by_base_url(&source_url.get_full_url(true, false), &url_for_queue);
+                ParsedUrl::parse(&resolved, Some(source_url))
+            } else {
+                ParsedUrl::parse(&url_for_queue, Some(source_url))
+            };
 
             // Skip URLs that are not requestable resources
             if !utils::is_href_for_requestable_resource(&url_for_queue) {

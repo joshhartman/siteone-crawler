@@ -10666,3 +10666,95 @@ fn a_style_attribute_url_is_requested_from_its_decoded_value() {
     assert!(!heads.iter().any(|head| head.contains("quot")), "{heads:#?}");
     assert_eq!(heads.len(), 5, "robots.txt, the page and its three URLs: {heads:#?}");
 }
+
+/// A URL written with a backslash is resolved as the browser resolves a link: `\` is `/`, so
+/// `/\host/x` is `//host/x` and names another host. It is judged by that host like any other
+/// external URL, not taken for a path of the site and then requested from the other host.
+#[test]
+fn a_url_written_with_a_backslash_is_judged_by_the_host_it_resolves_to() {
+    let other = RecordingServer::start(vec![Route {
+        path: "/img/d.png",
+        headers: vec![("Content-Type", "image/png".to_string())],
+        body: b"png".to_vec(),
+    }]);
+    let other_host = format!("localhost:{}", other.port());
+    let page = format!(
+        r#"<html><head><title>Home</title></head><body><h1>Home</h1>
+<a href="\/{h}/p/a.html">a</a> <a href="/\{h}/p/b.html">b</a> <a href="\\{h}/p/c.html">c</a>
+<img src="/\{h}/img/d.png" alt="d">
+<div style="background:url(/\{h}/img/e.png)"></div>
+<script>var config = {{"image": "url(\/img\/escaped.jpg)"}};</script>
+<a href="\dir\same.html">same host</a>
+</body></html>"#,
+        h = other_host
+    );
+    let site = || {
+        RecordingServer::start(vec![
+            Route {
+                path: "/",
+                headers: vec![("Content-Type", "text/html; charset=utf-8".to_string())],
+                body: page.clone().into_bytes(),
+            },
+            Route {
+                path: "/dir/same.html",
+                headers: vec![("Content-Type", "text/html; charset=utf-8".to_string())],
+                body: b"<html><head><title>Same</title></head><body><h1>Same</h1></body></html>".to_vec(),
+            },
+        ])
+    };
+    let targets = |server: &RecordingServer| -> Vec<String> {
+        let mut targets: Vec<String> = (server.requests().iter())
+            .filter_map(|head| head.split_whitespace().nth(1).map(str::to_string))
+            .filter(|target| target != "/robots.txt")
+            .collect();
+        targets.sort();
+        targets
+    };
+
+    // No other host is allowed: nothing is requested from it, and the links are listed as skipped
+    let server = site();
+    let json = run_crawler_json(&[
+        NO_CONFIG_FILE,
+        &format!("--url={}", server.url()),
+        "--analyzer-filter-regex=/SkippedUrls/",
+        "--http-cache-dir=",
+        "--output=json",
+    ]);
+    assert_eq!(other.requests(), Vec::<String>::new());
+    assert_eq!(targets(&server), ["/", "/dir/same.html"]);
+    let mut skipped: Vec<(String, String)> = json["tables"]["skipped"]["rows"]
+        .as_array()
+        .expect("the skipped table")
+        .iter()
+        .map(|row| {
+            let field = |name: &str| row[name].as_str().unwrap_or_default().to_string();
+            (field("reason"), field("url"))
+        })
+        .collect();
+    skipped.sort();
+    let not_allowed = |url: String| ("Not allowed host".to_string(), url);
+    assert_eq!(
+        skipped,
+        [
+            not_allowed("http://img//escaped.jpg".to_string()),
+            not_allowed(format!("http://{other_host}/img/d.png")),
+            not_allowed(format!("http://{other_host}/img/e.png")),
+            not_allowed(format!("http://{other_host}/p/a.html")),
+            not_allowed(format!("http://{other_host}/p/b.html")),
+            not_allowed(format!("http://{other_host}/p/c.html")),
+        ]
+    );
+
+    // The other host is allowed for files: its images are requested there, its pages are not
+    let server = site();
+    run_crawler_json(&[
+        NO_CONFIG_FILE,
+        &format!("--url={}", server.url()),
+        "--analyzer-filter-regex=/SkippedUrls/",
+        "--http-cache-dir=",
+        "--output=json",
+        "--allowed-domain-for-external-files=localhost",
+    ]);
+    assert_eq!(targets(&other), ["/img/d.png", "/img/e.png"]);
+    assert_eq!(targets(&server), ["/", "/dir/same.html"]);
+}
