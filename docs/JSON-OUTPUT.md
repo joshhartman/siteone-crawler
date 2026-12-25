@@ -65,7 +65,7 @@ The JSON output provides a comprehensive dataset about the crawled website. Key 
     *   Caching information (cache flags, lifetime)
     *   Additional analysis results stored in the `extras` field.
 *   **Stats:** Aggregate statistics about the crawl (total URLs, sizes, timings, status code counts).
-*   **Summary:** A list of findings (OK, Warning, Critical, Info) that feed into quality scoring.
+*   **Summary:** A list of findings (Critical, Warning, Notice, OK, Info) that feed into quality scoring.
 *   **Analysis Tables:** Aggregated data and specific findings presented in structured tables:
     *   **Skipped URLs:** Reasons why certain URLs were not crawled (e.g., external domain, disallowed by robots.txt, specific rules).
     *   **Redirects:** List of URLs that resulted in redirects (3xx status codes).
@@ -134,14 +134,14 @@ Contains overall and per-category quality scores computed after analysis.
 
 *   `overall` (Object): The aggregate quality score.
     *   `score` (Float): Overall score from 0.0 to 10.0.
-    *   `label` (String): Human-readable label (e.g., `"A+"`, `"A"`, `"B"`, `"C"`, `"D"`, `"F"`).
+    *   `label` (String): Human-readable label: `"Excellent"` (score 9.0 and above), `"Good"` (from 7.0), `"Fair"` (from 5.0), `"Poor"` (from 3.0) or `"Critical"` (below 3.0).
     *   `weight` (Float): Total weight (1.0 for overall).
     *   `deductions` (Array): Array of objects, each with:
         *   `points` (Float): Number of points deducted.
         *   `reason` (String): Explanation for the deduction.
 
 *   `categories` (Array): Array of 5 category objects, each with:
-    *   `code` (String): Category identifier. One of: `"performance"`, `"seo"`, `"security"`, `"accessibility"`, `"bestPractices"`.
+    *   `code` (String): Category identifier. One of: `"performance"`, `"seo"`, `"security"`, `"accessibility"`, `"best-practices"`.
     *   `name` (String): Human-readable category name.
     *   `score` (Float): Category score from 0.0 to 10.0.
     *   `label` (String): Human-readable label.
@@ -197,8 +197,8 @@ Aggregate statistics about the entire crawl:
 Contains a list of summary findings that feed into quality scoring.
 
 *   `items` (Array): Array of finding objects, each with:
-    *   `aplCode` (String): A unique code identifying the finding (e.g., `"s201"`, `"s404"`, `"s502"`).
-    *   `status` (String): Severity level. One of: `"CRITICAL"`, `"WARNING"`, `"OK"`, `"INFO"`.
+    *   `aplCode` (String): A unique code identifying the finding (e.g., `"brotli-support"`, `"dns"`, `"security"`).
+    *   `status` (String): Severity level. One of: `"CRITICAL"`, `"WARNING"`, `"NOTICE"`, `"OK"`, `"INFO"`. `NOTICE` is a finding below a warning (e.g. the `robots-txt-<domain>` line about the loaded robots.txt); several notices are deliberately not scored.
     *   `text` (String): Human-readable description of the finding (e.g., `"Brotli is supported for HTML"`, `"1 URL(s) returned a 404 status code"`).
 
 ### 3.8. `tables` (Object)
@@ -293,7 +293,7 @@ This is a draft JSON schema based on the actual output. It may need refinement f
           "items": {
             "type": "object",
             "properties": {
-              "code": { "type": "string", "enum": ["performance", "seo", "security", "accessibility", "bestPractices"] },
+              "code": { "type": "string", "enum": ["performance", "seo", "security", "accessibility", "best-practices"] },
               "name": { "type": "string" },
               "score": { "type": "number" },
               "label": { "type": "string" },
@@ -376,7 +376,7 @@ This is a draft JSON schema based on the actual output. It may need refinement f
             "type": "object",
             "properties": {
               "aplCode": { "type": "string" },
-              "status": { "type": "string", "enum": ["CRITICAL", "WARNING", "OK", "INFO"] },
+              "status": { "type": "string", "enum": ["CRITICAL", "WARNING", "NOTICE", "OK", "INFO"] },
               "text": { "type": "string" }
             },
             "required": ["aplCode", "status", "text"]
