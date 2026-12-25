@@ -21,6 +21,7 @@ pub enum UrlSource {
     SourceSrc = 23,
     VideoSrc = 24,
     AudioSrc = 25,
+    IframeSrc = 26,
     ScriptSrc = 30,
     InlineScriptSrc = 40,
     LinkHref = 50,
@@ -43,6 +44,7 @@ impl UrlSource {
             UrlSource::SourceSrc => "<source src>",
             UrlSource::VideoSrc => "<video src>",
             UrlSource::AudioSrc => "<audio src>",
+            UrlSource::IframeSrc => "<iframe src>",
             UrlSource::ScriptSrc => "<script src>",
             UrlSource::InlineScriptSrc => "inline <script src>",
             UrlSource::LinkHref => "<link href>",
@@ -66,6 +68,7 @@ impl UrlSource {
                 | UrlSource::SourceSrc
                 | UrlSource::VideoSrc
                 | UrlSource::AudioSrc
+                | UrlSource::IframeSrc
                 | UrlSource::ScriptSrc
                 | UrlSource::LinkHref
         )
@@ -82,6 +85,7 @@ impl UrlSource {
             23 => Some(UrlSource::SourceSrc),
             24 => Some(UrlSource::VideoSrc),
             25 => Some(UrlSource::AudioSrc),
+            26 => Some(UrlSource::IframeSrc),
             30 => Some(UrlSource::ScriptSrc),
             40 => Some(UrlSource::InlineScriptSrc),
             50 => Some(UrlSource::LinkHref),
@@ -155,9 +159,10 @@ impl FoundUrl {
         self
     }
 
-    /// Is this URL an included asset (img src, script src, link href) and not linked by href?
+    /// Is this URL an included asset (img src, script src, link href) and not a page of its own
+    /// (linked by href, or shown in a frame)?
     pub fn is_included_asset(&self) -> bool {
-        self.source != UrlSource::AHref
+        !matches!(self.source, UrlSource::AHref | UrlSource::IframeSrc)
     }
 }
 

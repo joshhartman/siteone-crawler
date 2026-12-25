@@ -3,6 +3,8 @@
 //
 // Extracts URLs from HTML content and applies offline conversion changes.
 
+use std::ops::Range;
+
 use once_cell::sync::Lazy;
 use regex::Regex;
 
@@ -26,11 +28,81 @@ static HTML_EXT_REGEX: Lazy<Regex> = Lazy::new(|| {
     Regex::new(&pattern).unwrap()
 });
 
+/// A pattern for a tag with a URL attribute, in two readings. `markup` is for the page outside its
+/// scripts: a quoted value runs to its own closing quote, as the browser reads it, so an
+/// apostrophe in a double-quoted value is part of the URL (`href="/o'c.css"`). `script` is for
+/// the text of scripts, where markup is built from strings (`'<a href="/p/' + id + '">'`): there
+/// a quote of either kind ends the value. A pattern without `script` is not read in scripts.
+struct AttributePattern {
+    markup: Regex,
+    script: Option<Regex>,
+}
+
+impl AttributePattern {
+    /// `prefix` runs up to the `=` of the attribute, `suffix` follows the value. `quoted` is the
+    /// pattern of a quoted value with `§` for the quote that ends it, `unquoted` that of a value
+    /// without quotes.
+    fn new(prefix: &str, quoted: &str, unquoted: Option<&str>, suffix: &str, in_scripts: bool) -> Self {
+        let unquoted = unquoted.map(|value| format!("|({value})")).unwrap_or_default();
+        let value = |quote: &str| quoted.replace('§', quote);
+        let markup = format!(
+            r#"{prefix}(?:"({})"|'({})'{unquoted}){suffix}"#,
+            value("\""),
+            value("'")
+        );
+        let script = format!(r#"{prefix}(?:["']({})["']{unquoted}){suffix}"#, value("\"'"));
+        AttributePattern {
+            markup: Regex::new(&markup).unwrap(),
+            script: in_scripts.then(|| Regex::new(&script).unwrap()),
+        }
+    }
+
+    /// Every match in `html`, in order: where the tag is and the value of the attribute.
+    /// `scripts` are the ranges of the text of the scripts of `html` (`script_texts`).
+    fn matches<'a>(&self, html: &'a str, scripts: &[Range<usize>]) -> Vec<(Range<usize>, &'a str)> {
+        let value = |caps: &regex::Captures<'a>| (1..caps.len()).find_map(|group| caps.get(group));
+        let mut matches: Vec<(Range<usize>, &'a str)> = Vec::new();
+        // Outside the scripts, part by part: a value never runs into a script or out of one
+        let mut start = 0;
+        for end in scripts.iter().map(|script| script.start).chain([html.len()]) {
+            for caps in self.markup.captures_iter(&html[start..end]) {
+                if let (Some(tag), Some(value)) = (caps.get(0), value(&caps)) {
+                    matches.push((start + tag.start()..start + tag.end(), value.as_str()));
+                }
+            }
+            start = scripts
+                .iter()
+                .find(|script| script.start == end)
+                .map_or(end, |script| script.end);
+        }
+        if let Some(script) = &self.script
+            && !scripts.is_empty()
+        {
+            for caps in script.captures_iter(html) {
+                if let (Some(tag), Some(value)) = (caps.get(0), value(&caps))
+                    && scripts
+                        .iter()
+                        .any(|script| script.start <= value.start() && value.start() < script.end)
+                {
+                    matches.push((tag.range(), value.as_str()));
+                }
+            }
+            matches.sort_by_key(|(tag, _)| tag.start);
+        }
+        matches
+    }
+}
+
 /// `<a href>` and `<area href>` (an image-map link, reported as `<a href>` too), never another tag
 /// whose name starts with `a` (`<abbr>`, `<article>`, `<audio>`, …).
-static RE_A_HREF: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r#"(?is)<(?:a|area)\s(?:[^>]*\s)?href\s*=\s*(?:["']([^"'#][^"']*)["']|([^\s>"'#][^\s>"']*))[^>]*>"#)
-        .unwrap()
+static RE_A_HREF: Lazy<AttributePattern> = Lazy::new(|| {
+    AttributePattern::new(
+        r"(?is)<(?:a|area)\s(?:[^>]*\s)?href\s*=\s*",
+        "[^§#][^§]*",
+        Some(r#"[^\s>"'#][^\s>"']*"#),
+        "[^>]*>",
+        true,
+    )
 });
 
 static RE_ESCAPED_HREF: Lazy<Regex> =
@@ -40,8 +112,14 @@ static RE_FONT_URL: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r#"(?is)url\s*\(\s*['"]?([^'"\s>]+\.(eot|ttf|woff2|woff|otf)[^'")\s]*)['"]?\s*\)"#).unwrap()
 });
 
-static RE_FONT_LINK: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r#"(?is)<link\s+[^>]*href\s*=\s*(?:["']([^"']+\.(?:eot|ttf|woff2|woff|otf)[^"']*)["']|([^\s>"']+\.(?:eot|ttf|woff2|woff|otf)[^\s>"']*))[^>]*>"#).unwrap()
+static RE_FONT_LINK: Lazy<AttributePattern> = Lazy::new(|| {
+    AttributePattern::new(
+        r"(?is)<link\s+[^>]*href\s*=\s*",
+        r"[^§]+\.(?:eot|ttf|woff2|woff|otf)[^§]*",
+        Some(r#"[^\s>"']+\.(?:eot|ttf|woff2|woff|otf)[^\s>"']*"#),
+        "[^>]*>",
+        true,
+    )
 });
 
 /// `<img>` and `<source>` tags: 1 = tag name, 2 = attributes. Their image attributes, lazy-loading
@@ -87,35 +165,94 @@ const IMAGE_URL_ATTRIBUTES: &[&str] = &["src", "data-src", "data-lazy-src", "dat
 /// srcset-valued image attributes of `<img>`/`<source>`.
 const IMAGE_SRCSET_ATTRIBUTES: &[&str] = &["srcset", "data-srcset", "data-lazy-srcset"];
 
-static RE_INPUT_SRC: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(
-        r#"(?is)<input\s+[^>]*?src\s*=\s*(?:["']([^"']+\.[a-z0-9]{1,10})["']|([^\s>"']+\.[a-z0-9]{1,10}))[^>]*>"#,
+static RE_INPUT_SRC: Lazy<AttributePattern> = Lazy::new(|| {
+    AttributePattern::new(
+        r"(?is)<input\s+[^>]*?src\s*=\s*",
+        r"[^§]+\.[a-z0-9]{1,10}",
+        Some(r#"[^\s>"']+\.[a-z0-9]{1,10}"#),
+        "[^>]*>",
+        true,
     )
-    .unwrap()
 });
 
-static RE_LINK_IMAGE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r#"(?is)<link\s+[^>]*?href\s*=\s*(?:["']([^"']+\.(?:png|gif|jpg|jpeg|webp|avif|tif|bmp|svg|ico)(?:\?[^"']*)?)["']|([^\s>"']+\.(?:png|gif|jpg|jpeg|webp|avif|tif|bmp|svg|ico)(?:\?[^\s>"']*)?))[^>]*>"#).unwrap()
+static RE_LINK_IMAGE: Lazy<AttributePattern> = Lazy::new(|| {
+    AttributePattern::new(
+        r"(?is)<link\s+[^>]*?href\s*=\s*",
+        r"[^§]+\.(?:png|gif|jpg|jpeg|webp|avif|tif|bmp|svg|ico)(?:\?[^§]*)?",
+        Some(r#"[^\s>"']+\.(?:png|gif|jpg|jpeg|webp|avif|tif|bmp|svg|ico)(?:\?[^\s>"']*)?"#),
+        "[^>]*>",
+        true,
+    )
+});
+
+/// `<image href>` (or `xlink:href`) of inline SVG: an image the browser loads.
+static RE_SVG_IMAGE_HREF: Lazy<AttributePattern> = Lazy::new(|| {
+    AttributePattern::new(
+        r#"(?is)<image\s(?:[^>]*?[\s"'])?(?:xlink:)?href\s*=\s*"#,
+        "[^§]+",
+        Some(r#"[^\s>"']+"#),
+        "[^>]*>",
+        false,
+    )
+});
+
+/// `<iframe src>`: a page the browser loads into its page. Not `data-src`, which nothing loads
+/// without a script.
+static RE_IFRAME_SRC: Lazy<AttributePattern> = Lazy::new(|| {
+    AttributePattern::new(
+        r#"(?is)<iframe\s(?:[^>]*?[\s"'])?src\s*=\s*"#,
+        "[^§]+",
+        Some(r#"[^\s>"']+"#),
+        "[^>]*>",
+        false,
+    )
 });
 
 static RE_CSS_URL_IMAGE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r#"(?is)url\s*\(\s*['"]?([^'")\s]+\.(jpg|jpeg|png|gif|bmp|tif|webp|avif)[^'")\s]*)['"]?\s*\)"#).unwrap()
 });
 
-static RE_IMAGESRCSET: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r#"(?is)<[a-z]+[^>]+imagesrcset\s*=\s*["']([^"']+)["']"#).unwrap());
+static RE_IMAGESRCSET: Lazy<AttributePattern> =
+    Lazy::new(|| AttributePattern::new(r"(?is)<[a-z]+[^>]+imagesrcset\s*=\s*", "[^§]+", None, "", true));
 
-static RE_AUDIO_SRC: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r#"(?is)<audio\s+[^>]*?src\s*=\s*(?:["']([^"']+)["']|([^\s>"']+))[^>]*>"#).unwrap());
+static RE_AUDIO_SRC: Lazy<AttributePattern> = Lazy::new(|| {
+    AttributePattern::new(
+        r"(?is)<audio\s+[^>]*?src\s*=\s*",
+        "[^§]+",
+        Some(r#"[^\s>"']+"#),
+        "[^>]*>",
+        true,
+    )
+});
 
-static RE_VIDEO_SRC: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r#"(?is)<video\s+[^>]*?src\s*=\s*(?:["']([^"']+)["']|([^\s>"']+))[^>]*>"#).unwrap());
+static RE_VIDEO_SRC: Lazy<AttributePattern> = Lazy::new(|| {
+    AttributePattern::new(
+        r"(?is)<video\s+[^>]*?src\s*=\s*",
+        "[^§]+",
+        Some(r#"[^\s>"']+"#),
+        "[^>]*>",
+        true,
+    )
+});
 
-static RE_SCRIPT_SRC: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r#"(?is)<script\s+[^>]*?src\s*=\s*(?:["']([^"']+)["']|([^\s>"']+))[^>]*>"#).unwrap());
+static RE_SCRIPT_SRC: Lazy<AttributePattern> = Lazy::new(|| {
+    AttributePattern::new(
+        r"(?is)<script\s+[^>]*?src\s*=\s*",
+        "[^§]+",
+        Some(r#"[^\s>"']+"#),
+        "[^>]*>",
+        true,
+    )
+});
 
-static RE_LINK_JS: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r#"(?is)<link\s+[^>]*href\s*=\s*(?:["']([^"']+\.(?:json|js)(?:\?[^"']*)?)["']|([^\s>"']+\.(?:json|js)(?:\?[^\s>"']*)?))[^>]*>"#).unwrap()
+static RE_LINK_JS: Lazy<AttributePattern> = Lazy::new(|| {
+    AttributePattern::new(
+        r"(?is)<link\s+[^>]*href\s*=\s*",
+        r"[^§]+\.(?:json|js)(?:\?[^§]*)?",
+        Some(r#"[^\s>"']+\.(?:json|js)(?:\?[^\s>"']*)?"#),
+        "[^>]*>",
+        true,
+    )
 });
 
 static RE_DOT_SRC: Lazy<Regex> = Lazy::new(|| Regex::new(r#"(?is)\.src\s*=\s*["']([^"']+)["']"#).unwrap());
@@ -123,8 +260,8 @@ static RE_DOT_SRC: Lazy<Regex> = Lazy::new(|| Regex::new(r#"(?is)\.src\s*=\s*["'
 static RE_NEXTJS_CHUNKS: Lazy<Regex> =
     Lazy::new(|| Regex::new(r#"(?is):([a-z0-9/._\-\[\]]+chunks[a-z0-9/._\-\[\]]+\.js)"#).unwrap());
 
-static RE_LINK_STYLESHEET: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r#"(?is)<link\s+[^>]*?href\s*=\s*["']([^"']+)["'][^>]*>"#).unwrap());
+static RE_LINK_STYLESHEET: Lazy<AttributePattern> =
+    Lazy::new(|| AttributePattern::new(r"(?is)<link\s+[^>]*?href\s*=\s*", "[^§]+", None, "[^>]*>", true));
 
 static RE_REL_ATTR: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)rel\s*=").unwrap());
 
@@ -142,6 +279,20 @@ static RE_SRCSET_ATTR: Lazy<Regex> = Lazy::new(|| {
     )
     .unwrap()
 });
+
+/// `RE_HREF_SRC` and `RE_SRCSET_ATTR` for the page outside its scripts: a double-quoted value that
+/// holds an apostrophe (group 4) and a single-quoted one that holds a double quote (group 5) run
+/// to their own closing quote; any other value is matched as before (quote 6, value 7). End: 8.
+static RE_HREF_SRC_IN_MARKUP: Lazy<Regex> = Lazy::new(|| value_in_markup("href|src|component-url"));
+
+static RE_SRCSET_ATTR_IN_MARKUP: Lazy<Regex> = Lazy::new(|| value_in_markup("imagesrcset|srcset|renderer-url"));
+
+fn value_in_markup(attributes: &str) -> Regex {
+    Regex::new(&format!(
+        r#"(?is)(\.|<[a-z0-9]{{1,10}}[^>]*\s+)({attributes})\s*(=)\s*(?:"([^">]*'[^">]*)"|'([^'>]*"[^'>]*)'|(['"]?)([^'">]+)['"]?)([^>]*)"#
+    ))
+    .unwrap()
+}
 
 static RE_META_URL: Lazy<Regex> =
     Lazy::new(|| Regex::new(r#"(?im)(<meta[^>]*)(url)\s*(=)\s*(['"]?)([^'">]+)['"]?(")"#).unwrap());
@@ -194,7 +345,7 @@ impl HtmlProcessor {
     }
 
     /// Find <a href> URLs
-    fn find_href_urls(&self, html: &str, source_url: &ParsedUrl, found_urls: &mut FoundUrls) {
+    fn find_href_urls(&self, html: &str, scripts: &[Range<usize>], source_url: &ParsedUrl, found_urls: &mut FoundUrls) {
         let source_url_str = source_url.get_full_url(true, false);
 
         // If single_foreign_page is set and source is on a different 2nd-level domain, skip
@@ -204,19 +355,17 @@ impl HtmlProcessor {
 
         // Standard <a href="..."> links
         let mut urls: Vec<Hit> = Vec::new();
-        for caps in RE_A_HREF.captures_iter(html) {
-            if let (Some(tag), Some(m)) = (caps.get(0), caps.get(1).or_else(|| caps.get(2))) {
-                // The pattern also matches <area href>, which has no text
-                let is_anchor = tag.as_str().as_bytes().get(2).is_some_and(|b| b.is_ascii_whitespace());
-                let text = if self.config.collect_link_details && is_anchor {
-                    anchor_text(html, tag.end())
-                } else {
-                    None
-                };
-                // Without the whitespace around it, which the depth and file filters below must not see
-                let url = m.as_str().trim_matches(|c: char| c.is_ascii_whitespace());
-                urls.push(Hit::at(html, url, text));
-            }
+        for (tag, value) in RE_A_HREF.matches(html, scripts) {
+            // The pattern also matches <area href>, which has no text
+            let is_anchor = html.as_bytes()[tag.start + 2].is_ascii_whitespace();
+            let text = if self.config.collect_link_details && is_anchor {
+                anchor_text(html, tag.end)
+            } else {
+                None
+            };
+            // Without the whitespace around it, which the depth and file filters below must not see
+            let url = value.trim_matches(|c: char| c.is_ascii_whitespace());
+            urls.push(Hit::at(html, url, text));
         }
 
         // Escaped href URLs (e.g., href\":\")
@@ -243,7 +392,14 @@ impl HtmlProcessor {
     }
 
     /// Find font URLs in link tags and, outside the CSS of the page (`css`), in `url()`
-    fn find_fonts(&self, html: &str, css: &PageCss, source_url: &ParsedUrl, found_urls: &mut FoundUrls) {
+    fn find_fonts(
+        &self,
+        html: &str,
+        scripts: &[Range<usize>],
+        css: &PageCss,
+        source_url: &ParsedUrl,
+        found_urls: &mut FoundUrls,
+    ) {
         let source_url_str = source_url.get_full_url(true, false);
 
         // url() of a font in script or other text
@@ -254,14 +410,21 @@ impl HtmlProcessor {
         // <link href="...(font extensions)"
         add_hits(
             found_urls,
-            capture_hits(&RE_FONT_LINK, html),
+            attribute_hits(&RE_FONT_LINK, html, scripts),
             &source_url_str,
             UrlSource::LinkHref,
         );
     }
 
     /// Find image URLs from various sources; a `url()` only outside the CSS of the page (`css`)
-    fn find_images(&self, html: &str, css: &PageCss, source_url: &ParsedUrl, found_urls: &mut FoundUrls) {
+    fn find_images(
+        &self,
+        html: &str,
+        scripts: &[Range<usize>],
+        css: &PageCss,
+        source_url: &ParsedUrl,
+        found_urls: &mut FoundUrls,
+    ) {
         let source_url_str = source_url.get_full_url(true, false);
 
         // <img>/<source> image attributes, lazy-loading variants included (#109)
@@ -269,10 +432,11 @@ impl HtmlProcessor {
         let mut source_srcs: Vec<Hit> = Vec::new();
         // srcset values with the alt of their <img>
         let mut srcset_values: Vec<(&str, Option<Box<str>>)> = Vec::new();
-        for tag in split_at_scripts(html)
-            .into_iter()
-            .flat_map(|part| RE_IMG_OR_SOURCE_TAG.captures_iter(part))
-        {
+        for (in_script, tag) in split_at_scripts(html).into_iter().enumerate().flat_map(|(i, part)| {
+            RE_IMG_OR_SOURCE_TAG
+                .captures_iter(part)
+                .map(move |tag| (i % 2 == 1, tag))
+        }) {
             let is_img = tag[1].eq_ignore_ascii_case("img");
             let attributes = tag.get(2).map_or("", |m| m.as_str());
             let alt = if self.config.collect_link_details && is_img {
@@ -282,7 +446,7 @@ impl HtmlProcessor {
             };
             for attribute in RE_TAG_ATTRIBUTE.captures_iter(attributes) {
                 let name = attribute[2].to_ascii_lowercase();
-                let Some((_, value)) = image_attribute_value(&attribute) else {
+                let Some((_, value)) = image_attribute_value(&attribute, in_script) else {
                     continue;
                 };
                 if IMAGE_URL_ATTRIBUTES.contains(&name.as_str()) {
@@ -299,10 +463,18 @@ impl HtmlProcessor {
         add_hits(found_urls, img_srcs, &source_url_str, UrlSource::ImgSrc);
         add_hits(found_urls, source_srcs, &source_url_str, UrlSource::SourceSrc);
 
+        // <image href="..." of inline SVG
+        add_hits(
+            found_urls,
+            attribute_hits(&RE_SVG_IMAGE_HREF, html, scripts),
+            &source_url_str,
+            UrlSource::ImgSrc,
+        );
+
         // <input src="..."
         add_hits(
             found_urls,
-            capture_hits(&RE_INPUT_SRC, html),
+            attribute_hits(&RE_INPUT_SRC, html, scripts),
             &source_url_str,
             UrlSource::InputSrc,
         );
@@ -310,7 +482,7 @@ impl HtmlProcessor {
         // <link href="...(image extensions)"
         add_hits(
             found_urls,
-            capture_hits(&RE_LINK_IMAGE, html),
+            attribute_hits(&RE_LINK_IMAGE, html, scripts),
             &source_url_str,
             UrlSource::LinkHref,
         );
@@ -321,62 +493,53 @@ impl HtmlProcessor {
         add_hits(found_urls, image_urls, &source_url_str, UrlSource::CssUrl);
 
         // srcset candidates of <img>/<source> (collected above) and imagesrcset
-        for caps in RE_IMAGESRCSET.captures_iter(html) {
-            if let Some(m) = caps.get(1) {
-                srcset_values.push((m.as_str(), None));
-            }
+        for (_, value) in RE_IMAGESRCSET.matches(html, scripts) {
+            srcset_values.push((value, None));
         }
 
-        let mut srcset_urls: Vec<Hit> = Vec::new();
-        for (srcset, alt) in &srcset_values {
-            // srcset sources are separated by ", " (comma+space)
-            for source in srcset.split(", ") {
-                let trimmed = source.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                // Split by whitespace to separate URL from size descriptor
-                let url_part = trimmed.split_whitespace().next().unwrap_or("");
-                let url_trimmed = url_part.trim();
-                if !url_trimmed.is_empty() && !srcset_urls.iter().any(|hit| hit.url == url_trimmed) {
-                    srcset_urls.push(Hit::at(html, url_trimmed, alt.clone()));
+        let mut srcset_hits: Vec<Hit> = Vec::new();
+        for (srcset, alt) in srcset_values {
+            for url in srcset_urls(srcset) {
+                let url = &srcset[url];
+                if !srcset_hits.iter().any(|hit| hit.url == url) {
+                    srcset_hits.push(Hit::at(html, url, alt.clone()));
                 }
             }
         }
 
-        add_hits(found_urls, srcset_urls, &source_url_str, UrlSource::ImgSrcset);
+        add_hits(found_urls, srcset_hits, &source_url_str, UrlSource::ImgSrcset);
     }
 
     /// Find audio URLs
-    fn find_audio(&self, html: &str, source_url: &ParsedUrl, found_urls: &mut FoundUrls) {
+    fn find_audio(&self, html: &str, scripts: &[Range<usize>], source_url: &ParsedUrl, found_urls: &mut FoundUrls) {
         let source_url_str = source_url.get_full_url(true, false);
         add_hits(
             found_urls,
-            capture_hits(&RE_AUDIO_SRC, html),
+            attribute_hits(&RE_AUDIO_SRC, html, scripts),
             &source_url_str,
             UrlSource::AudioSrc,
         );
     }
 
     /// Find video URLs
-    fn find_video(&self, html: &str, source_url: &ParsedUrl, found_urls: &mut FoundUrls) {
+    fn find_video(&self, html: &str, scripts: &[Range<usize>], source_url: &ParsedUrl, found_urls: &mut FoundUrls) {
         let source_url_str = source_url.get_full_url(true, false);
         add_hits(
             found_urls,
-            capture_hits(&RE_VIDEO_SRC, html),
+            attribute_hits(&RE_VIDEO_SRC, html, scripts),
             &source_url_str,
             UrlSource::VideoSrc,
         );
     }
 
     /// Find script URLs from <script src>, <link href=".js">, .src= assignments, and NextJS chunks
-    fn find_scripts(&self, html: &str, source_url: &ParsedUrl, found_urls: &mut FoundUrls) {
+    fn find_scripts(&self, html: &str, scripts: &[Range<usize>], source_url: &ParsedUrl, found_urls: &mut FoundUrls) {
         let source_url_str = source_url.get_full_url(true, false);
 
         // <script src="..."
         add_hits(
             found_urls,
-            capture_hits(&RE_SCRIPT_SRC, html),
+            attribute_hits(&RE_SCRIPT_SRC, html, scripts),
             &source_url_str,
             UrlSource::ScriptSrc,
         );
@@ -384,7 +547,7 @@ impl HtmlProcessor {
         // <link href="...(json|js)"
         add_hits(
             found_urls,
-            capture_hits(&RE_LINK_JS, html),
+            attribute_hits(&RE_LINK_JS, html, scripts),
             &source_url_str,
             UrlSource::LinkHref,
         );
@@ -424,18 +587,21 @@ impl HtmlProcessor {
     }
 
     /// Find stylesheet URLs from <link> tags with rel="stylesheet"
-    fn find_stylesheets(&self, html: &str, source_url: &ParsedUrl, found_urls: &mut FoundUrls) {
+    fn find_stylesheets(
+        &self,
+        html: &str,
+        scripts: &[Range<usize>],
+        source_url: &ParsedUrl,
+        found_urls: &mut FoundUrls,
+    ) {
         let source_url_str = source_url.get_full_url(true, false);
 
         let mut stylesheet_urls: Vec<Hit> = Vec::new();
-        for caps in RE_LINK_STYLESHEET.captures_iter(html) {
-            let full_match = caps.get(0).map(|m| m.as_str()).unwrap_or("");
-            if let Some(href) = caps.get(1) {
-                // Only include if no rel= attribute or rel="stylesheet"
-                let full_lower = full_match.to_lowercase();
-                if !RE_REL_ATTR.is_match(&full_lower) || full_lower.contains("stylesheet") {
-                    stylesheet_urls.push(Hit::new(href, None));
-                }
+        for (tag, href) in RE_LINK_STYLESHEET.matches(html, scripts) {
+            // Only include if no rel= attribute or rel="stylesheet"
+            let full_lower = html[tag].to_lowercase();
+            if !RE_REL_ATTR.is_match(&full_lower) || full_lower.contains("stylesheet") {
+                stylesheet_urls.push(Hit::at(html, href, None));
             }
         }
 
@@ -619,25 +785,17 @@ impl HtmlProcessor {
 
         let attr_lower = attribute.to_lowercase();
         if attr_lower == "srcset" || attr_lower == "imagesrcset" {
-            // Handle srcset: multiple sources separated by ", "
-            let converted: Vec<String> = value
-                .split(", ")
-                .map(|source| {
-                    let trimmed = source.trim();
-                    if !trimmed.contains(' ') {
-                        // URL without size descriptor
-                        self.convert_url(parsed_base_url, trimmed, Some(&attr_lower))
-                    } else {
-                        // URL with size descriptor (e.g., "url 2x")
-                        let mut parts = trimmed.splitn(2, char::is_whitespace);
-                        let url_part = parts.next().unwrap_or("");
-                        let size_part = parts.next().unwrap_or("");
-                        let relative_url = self.convert_url(parsed_base_url, url_part, Some(&attr_lower));
-                        format!("{} {}", relative_url, size_part)
-                    }
-                })
-                .collect();
-            return Some(converted.join(", "));
+            // The URL of each candidate is replaced where it stands; descriptors, commas and
+            // whitespace stay as written
+            let mut converted = String::with_capacity(value.len());
+            let mut copied = 0;
+            for url in srcset_urls(value) {
+                converted.push_str(&value[copied..url.start]);
+                converted.push_str(&self.convert_url(parsed_base_url, &value[url.clone()], Some(&attr_lower)));
+                copied = url.end;
+            }
+            converted.push_str(&value[copied..]);
+            return Some(converted);
         }
 
         let converted = self.convert_url(parsed_base_url, value, Some(attribute));
@@ -651,7 +809,7 @@ impl HtmlProcessor {
     /// Rewrite the image attributes of `<img>` and `<source>` tags (#109): `src`, `srcset` and their
     /// lazy-loading variants, each attribute on its own and converted with a `src`/`srcset` hint.
     fn update_img_and_source_paths_to_relative(&self, html: &str, parsed_base_url: &ParsedUrl) -> String {
-        let replace_tag = |tag: &regex::Captures| {
+        let replace_tag = |tag: &regex::Captures, in_script: bool| {
             let attributes = RE_TAG_ATTRIBUTE.replace_all(&tag[2], |attribute: &regex::Captures| {
                 let full_match = attribute.get(0).map_or("", |m| m.as_str());
                 let name = attribute[2].to_ascii_lowercase();
@@ -662,7 +820,7 @@ impl HtmlProcessor {
                 } else {
                     return full_match.to_string();
                 };
-                let Some((quote, value)) = image_attribute_value(attribute) else {
+                let Some((quote, value)) = image_attribute_value(attribute, in_script) else {
                     return full_match.to_string();
                 };
                 match self.convert_attribute_value(hint, value, parsed_base_url) {
@@ -676,21 +834,18 @@ impl HtmlProcessor {
         };
         split_at_scripts(html)
             .into_iter()
-            .map(|part| RE_IMG_OR_SOURCE_TAG.replace_all(part, replace_tag))
+            .enumerate()
+            .map(|(i, part)| {
+                RE_IMG_OR_SOURCE_TAG.replace_all(part, |tag: &regex::Captures| replace_tag(tag, i % 2 == 1))
+            })
             .collect()
     }
 
     /// Update all HTML paths to relative for offline version
     fn update_html_paths_to_relative(&self, html: &str, parsed_base_url: &ParsedUrl) -> String {
-        let replace_callback = |caps: &regex::Captures| -> String {
-            let full_match = caps.get(0).map_or("", |m| m.as_str());
-            let start = caps.get(1).map_or("", |m| m.as_str());
-            let attribute_raw = caps.get(2).map_or("", |m| m.as_str());
+        // `[start, attribute, assignment, quote, value, end]` of a match
+        let replace = |full_match: &str, [start, attribute_raw, assignment_char, quote, value_raw, end]: [&str; 6]| {
             let attribute = attribute_raw.trim_matches(|c: char| c == ' ' || c == '\\' || c == '"' || c == '\'');
-            let assignment_char = caps.get(3).map_or("", |m| m.as_str());
-            let quote = caps.get(4).map_or("", |m| m.as_str());
-            let value_raw = caps.get(5).map_or("", |m| m.as_str());
-            let end = caps.get(6).map_or("", |m| m.as_str());
 
             // When modifying x.src (JS) and there is no quote, do not convert
             if start == "." && quote.is_empty() {
@@ -710,10 +865,36 @@ impl HtmlProcessor {
                 None => full_match.to_string(),
             }
         };
+        fn group<'a>(caps: &regex::Captures<'a>, i: usize) -> &'a str {
+            caps.get(i).map_or("", |m| m.as_str())
+        }
+        let replace_callback =
+            |caps: &regex::Captures| -> String { replace(&caps[0], [1, 2, 3, 4, 5, 6].map(|i| group(caps, i))) };
+        // Outside the scripts a quoted value that holds the other kind of quote is read to its
+        // own closing quote (groups 4 or 5); every other value as `RE_HREF_SRC` reads it
+        let replace_in_markup = |caps: &regex::Captures| -> String {
+            let (quote, value) = match (caps.get(4), caps.get(5)) {
+                (Some(double_quoted), _) => ("\"", double_quoted.as_str()),
+                (None, Some(single_quoted)) => ("'", single_quoted.as_str()),
+                (None, None) => (group(caps, 6), group(caps, 7)),
+            };
+            let (start, attribute, assignment, end) = (group(caps, 1), group(caps, 2), group(caps, 3), group(caps, 8));
+            replace(&caps[0], [start, attribute, assignment, quote, value, end])
+        };
+        let replace_outside_scripts = |html: &str, in_markup: &Regex, in_script: &Regex| -> String {
+            split_at_scripts(html)
+                .into_iter()
+                .enumerate()
+                .map(|(i, part)| match i % 2 {
+                    0 => in_markup.replace_all(part, replace_in_markup),
+                    _ => in_script.replace_all(part, replace_callback),
+                })
+                .collect()
+        };
 
         let mut result = self.update_img_and_source_paths_to_relative(html, parsed_base_url);
-        result = RE_HREF_SRC.replace_all(&result, replace_callback).to_string();
-        result = RE_SRCSET_ATTR.replace_all(&result, replace_callback).to_string();
+        result = replace_outside_scripts(&result, &RE_HREF_SRC_IN_MARKUP, &RE_HREF_SRC);
+        result = replace_outside_scripts(&result, &RE_SRCSET_ATTR_IN_MARKUP, &RE_SRCSET_ATTR);
         result = RE_META_URL.replace_all(&result, replace_callback).to_string();
         result = RE_ESCAPED_HREF_SRC.replace_all(&result, replace_callback).to_string();
         result
@@ -854,33 +1035,44 @@ impl ContentProcessor for HtmlProcessor {
             content
         };
 
+        // Markup in the text of a script is built from strings and is read differently
+        let scripts = script_texts(content);
+        let scripts = scripts.as_slice();
+
         if !self.config.single_page {
-            self.find_href_urls(content, source_url, &mut found_urls);
+            self.find_href_urls(content, scripts, source_url, &mut found_urls);
         }
+        // A frame is part of its page, like an image: it is also found with --single-page
+        add_hits(
+            &mut found_urls,
+            attribute_hits(&RE_IFRAME_SRC, content, scripts),
+            &source_url.get_full_url(true, false),
+            UrlSource::IframeSrc,
+        );
 
         // The CSS of the page is read by the CssProcessor, which knows CSS: the `url()` patterns
         // here are for script and other text.
         let css = PageCss::new();
 
         if self.config.fonts_enabled {
-            self.find_fonts(content, &css, source_url, &mut found_urls);
+            self.find_fonts(content, scripts, &css, source_url, &mut found_urls);
         }
 
         if self.config.images_enabled {
-            self.find_images(content, &css, source_url, &mut found_urls);
+            self.find_images(content, scripts, &css, source_url, &mut found_urls);
         }
 
         if self.config.files_enabled {
-            self.find_audio(content, source_url, &mut found_urls);
-            self.find_video(content, source_url, &mut found_urls);
+            self.find_audio(content, scripts, source_url, &mut found_urls);
+            self.find_video(content, scripts, source_url, &mut found_urls);
         }
 
         if self.config.scripts_enabled {
-            self.find_scripts(content, source_url, &mut found_urls);
+            self.find_scripts(content, scripts, source_url, &mut found_urls);
         }
 
         if self.config.styles_enabled {
-            self.find_stylesheets(content, source_url, &mut found_urls);
+            self.find_stylesheets(content, scripts, source_url, &mut found_urls);
         }
 
         if !removed.is_empty() {
@@ -1025,6 +1217,58 @@ fn capture_hits<'a>(re: &Regex, html: &'a str) -> Vec<Hit<'a>> {
     re.captures_iter(html)
         .filter_map(|caps| caps.get(1).or_else(|| caps.get(2)).map(|m| Hit::new(m, None)))
         .collect()
+}
+
+/// The value of every match of `pattern` in `html` (`scripts`: `script_texts` of `html`).
+fn attribute_hits<'a>(pattern: &AttributePattern, html: &'a str, scripts: &[Range<usize>]) -> Vec<Hit<'a>> {
+    (pattern.matches(html, scripts).into_iter())
+        .map(|(_, value)| Hit::at(html, value, None))
+        .collect()
+}
+
+/// Where the text of each `<script>` block of `html` is, in order.
+fn script_texts(html: &str) -> Vec<Range<usize>> {
+    RE_SCRIPT_BLOCK
+        .captures_iter(html)
+        .filter_map(|script| script.get(1).map(|text| text.range()))
+        .collect()
+}
+
+/// Where the URL of each candidate of a `srcset` value is, read as the browser reads the value:
+/// whitespace and commas separate candidates, a URL is a run of characters without whitespace,
+/// less the commas at its end, and what follows it up to the next comma outside parentheses is
+/// its descriptor. So `a.png 1x,b.png 2x` and one candidate per line are two candidates, and a
+/// comma inside a URL (`/w_300,h_200/a.jpg 1x`) is part of the URL.
+fn srcset_urls(srcset: &str) -> Vec<Range<usize>> {
+    let bytes = srcset.as_bytes();
+    let mut urls = Vec::new();
+    let mut at = 0;
+    loop {
+        while at < bytes.len() && (bytes[at].is_ascii_whitespace() || bytes[at] == b',') {
+            at += 1;
+        }
+        if at == bytes.len() {
+            return urls;
+        }
+        let start = at;
+        while at < bytes.len() && !bytes[at].is_ascii_whitespace() {
+            at += 1;
+        }
+        let url = srcset[start..at].trim_end_matches(',');
+        urls.push(start..start + url.len());
+        // A comma at the end of the URL ends the candidate; otherwise its descriptor follows
+        if url.len() == at - start {
+            let mut parentheses = 0usize;
+            while at < bytes.len() && (bytes[at] != b',' || parentheses > 0) {
+                match bytes[at] {
+                    b'(' => parentheses += 1,
+                    b')' => parentheses = parentheses.saturating_sub(1),
+                    _ => {}
+                }
+                at += 1;
+            }
+        }
+    }
 }
 
 /// The CSS of a page, looked for when it is first needed: most pages have no `url()` hit.
@@ -1356,16 +1600,18 @@ pub(crate) fn is_inline_css(css: &[InlineCss], offset: usize) -> bool {
 }
 
 /// Quote and value of an image attribute captured by `RE_TAG_ATTRIBUTE`, when the value can be a URL
-/// (or srcset). Not when it is empty, holds a quote or starts with `\`: that is markup built by
-/// concatenation in a JS string (`'<img src="' + src + '">'`) or escaped in one (`src=\"…\"`).
-fn image_attribute_value<'a>(attribute: &regex::Captures<'a>) -> Option<(&'static str, &'a str)> {
+/// (or srcset). Not when it is empty or starts with `\` (markup escaped in a JS string,
+/// `src=\"…\"`), and in the text of a script (`in_script`) not when it holds a quote: that is
+/// markup built by concatenation (`'<img src="' + src + '">'`). Outside a script a quote in the
+/// value is part of the URL (`src="/img/it's.png"`).
+fn image_attribute_value<'a>(attribute: &regex::Captures<'a>, in_script: bool) -> Option<(&'static str, &'a str)> {
     let (quote, value) = match (attribute.get(3), attribute.get(4), attribute.get(5)) {
         (Some(double_quoted), _, _) => ("\"", double_quoted.as_str()),
         (None, Some(single_quoted), _) => ("'", single_quoted.as_str()),
         (None, None, Some(unquoted)) => ("", unquoted.as_str()),
         (None, None, None) => return None,
     };
-    if value.trim().is_empty() || value.contains(['"', '\'']) || value.starts_with('\\') {
+    if value.trim().is_empty() || (in_script && value.contains(['"', '\''])) || value.starts_with('\\') {
         return None;
     }
     Some((quote, value))
@@ -1494,6 +1740,174 @@ mod tests {
         let source = ParsedUrl::parse("https://example.com/", None);
         let result = processor.find_urls(html, &source);
         assert!(result.is_some());
+    }
+
+    #[test]
+    fn srcset_candidates_are_read_as_the_browser_reads_them() {
+        // A candidate ends at the comma after its descriptor, whatever follows the comma, and a
+        // URL may hold a comma
+        let processor = HtmlProcessor::new(make_config());
+        let html = "<html><head><link rel=\"preload\" as=\"image\" imagesrcset=\"/img/i.png 1x,/img/j.png 2x\"></head><body>\
+            <img srcset=\"/img/a.png 1x,/img/b.png 2x\">\
+            <img srcset=\"/img/c.png 480w,\n     /img/d.png 800w\">\
+            <img srcset=\"/img/e.png, /img/f.png 2x\">\
+            <img srcset=\"/up/w_300,h_200/g.jpg 1x, /up/w_600,h_400/h.jpg 2x\">\
+            <img srcset=\"/img/k.png 100w sizes(1,2) ,, /img/l.png\">\
+            </body></html>";
+        let urls: Vec<String> = found_urls_by_source(&processor, html)
+            .into_iter()
+            .map(|(url, _)| url)
+            .collect();
+        assert_eq!(
+            urls,
+            [
+                "/img/a.png",
+                "/img/b.png",
+                "/img/c.png",
+                "/img/d.png",
+                "/img/e.png",
+                "/img/f.png",
+                "/img/i.png",
+                "/img/j.png",
+                "/img/k.png",
+                "/img/l.png",
+                "/up/w_300,h_200/g.jpg",
+                "/up/w_600,h_400/h.jpg",
+            ]
+        );
+
+        // The offline export rewrites each URL where it stands and keeps the rest as written
+        let page = ParsedUrl::parse("https://example.com/", None);
+        let mut html = html.to_string();
+        processor.apply_content_changes_for_offline_version(&mut html, ContentTypeId::Html, &page, false);
+        for expected in [
+            "imagesrcset=\"img/i.png 1x,img/j.png 2x\"",
+            "<img srcset=\"img/a.png 1x,img/b.png 2x\">",
+            "<img srcset=\"img/c.png 480w,\n     img/d.png 800w\">",
+            "<img srcset=\"img/e.png, img/f.png 2x\">",
+            "<img srcset=\"img/k.png 100w sizes(1,2) ,, img/l.png\">",
+        ] {
+            assert!(html.contains(expected), "missing {expected} in {html}");
+        }
+    }
+
+    #[test]
+    fn a_quoted_url_attribute_runs_to_its_own_closing_quote() {
+        // An apostrophe in a double-quoted value, or a double quote in a single-quoted one, is
+        // part of the URL
+        let processor = HtmlProcessor::new(make_config());
+        let html = "<html><head>\
+            <link rel=\"stylesheet\" href=\"/css/o'c.css\">\
+            <link rel=\"icon\" href=\"/img/fav'icon.png\">\
+            <link rel=\"preload\" href=\"/fonts/o'c.woff2\" as=\"font\">\
+            <link rel=\"modulepreload\" href=\"/js/pre'load.js\">\
+            <script src=\"/js/o'c.js\"></script>\
+            </head><body>\
+            <a href=\"/t/apos.html?q='x'\">a</a>\
+            <a href='/t/dq.html?q=\"x\"'>b</a>\
+            <img src=\"/img/it's.png\" alt=\"x\" srcset=\"/img/it's-2x.png 2x\">\
+            <input type=\"image\" src=\"/img/in'put.png\">\
+            <video src=\"/v/o'c.mp4\"></video>\
+            <audio src=\"/a/o'c.mp3\"></audio>\
+            </body></html>";
+        let urls: Vec<String> = found_urls_by_source(&processor, html)
+            .into_iter()
+            .map(|(url, _)| url)
+            .collect();
+        assert_eq!(
+            urls,
+            [
+                "/a/o'c.mp3",
+                "/css/o'c.css",
+                "/fonts/o'c.woff2",
+                "/img/fav'icon.png",
+                "/img/in'put.png",
+                "/img/it's-2x.png",
+                "/img/it's.png",
+                "/js/o'c.js",
+                "/js/pre'load.js",
+                "/t/apos.html?q='x'",
+                "/t/dq.html?q=\"x\"",
+                "/v/o'c.mp4",
+            ]
+        );
+
+        let page = ParsedUrl::parse("https://example.com/", None);
+        let mut html = html.to_string();
+        processor.apply_content_changes_for_offline_version(&mut html, ContentTypeId::Html, &page, false);
+        for expected in [
+            "<link rel=\"stylesheet\" href=\"css/o'c.css\">",
+            "<script src=\"js/o'c.js\">",
+            "<img src=\"img/it's.png\" alt=\"x\" srcset=\"img/it's-2x.png 2x\">",
+            "<video src=\"v/o'c.mp4\">",
+        ] {
+            assert!(html.contains(expected), "missing {expected} in {html}");
+        }
+    }
+
+    #[test]
+    fn markup_built_in_a_script_is_read_as_before() {
+        // In a script a quote inside an attribute value is where a string of the script ends:
+        // the value is cut there, as it always was, and the script is not rewritten otherwise
+        let processor = HtmlProcessor::new(make_config());
+        let html = "<html><body><script>\
+            var a = '<a href=\"/p/' + id + '\">x</a>';\
+            var b = '<a href=\"' + u + '\">y</a>';\
+            var c = '<img src=\"' + s + '\">';\
+            var d = '<script src=\"/js/' + name + '.js\"><\\/script>';\
+            </script></body></html>";
+        let urls: Vec<String> = found_urls_by_source(&processor, html)
+            .into_iter()
+            .map(|(url, _)| url)
+            .collect();
+        assert_eq!(urls, ["/js/", "/p/"]);
+
+        let page = ParsedUrl::parse("https://example.com/dir/", None);
+        let mut exported = html.to_string();
+        processor.apply_content_changes_for_offline_version(&mut exported, ContentTypeId::Html, &page, false);
+        assert!(
+            exported.contains("var b = '<a href=\"' + u + '\">y</a>';"),
+            "{exported}"
+        );
+        assert!(exported.contains("var c = '<img src=\"' + s + '\">';"), "{exported}");
+    }
+
+    #[test]
+    fn iframe_and_svg_image_sources_are_found() {
+        let processor = HtmlProcessor::new(make_config());
+        let html = "<html><body>\
+            <iframe src=\"/frame.html\"></iframe>\
+            <iframe title=\"x\" src='/frames/two.html' loading=\"lazy\"></iframe>\
+            <iframe src=/frames/unquoted.html></iframe>\
+            <iframe srcdoc=\"<p>x</p>\" data-src=\"/frames/not-loaded.html\"></iframe>\
+            <svg><image href=\"/img/in-svg.png\" width=\"1\"/><image width=\"1\" xlink:href='/img/xlink.png'/></svg>\
+            </body></html>";
+        assert_eq!(
+            found_urls_by_source(&processor, html),
+            [
+                ("/frame.html".to_string(), UrlSource::IframeSrc),
+                ("/frames/two.html".to_string(), UrlSource::IframeSrc),
+                ("/frames/unquoted.html".to_string(), UrlSource::IframeSrc),
+                ("/img/in-svg.png".to_string(), UrlSource::ImgSrc),
+                ("/img/xlink.png".to_string(), UrlSource::ImgSrc),
+            ]
+        );
+
+        // A frame is part of its page: it is found when only the start page is crawled, too
+        let mut config = make_config();
+        config.single_page = true;
+        let single_page = HtmlProcessor::new(config);
+        assert!(found_urls_by_source(&single_page, html).contains(&("/frame.html".to_string(), UrlSource::IframeSrc)));
+
+        // Without images, the image of an SVG is not requested; the frame still is
+        let mut config = make_config();
+        config.images_enabled = false;
+        let no_images = HtmlProcessor::new(config);
+        let sources: Vec<UrlSource> = found_urls_by_source(&no_images, html)
+            .into_iter()
+            .map(|(_, source)| source)
+            .collect();
+        assert_eq!(sources, [UrlSource::IframeSrc; 3]);
     }
 
     fn found_urls_by_source(processor: &HtmlProcessor, html: &str) -> Vec<(String, UrlSource)> {

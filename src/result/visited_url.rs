@@ -44,6 +44,7 @@ pub const SOURCE_INPUT_SRC: i32 = 22;
 pub const SOURCE_SOURCE_SRC: i32 = 23;
 pub const SOURCE_VIDEO_SRC: i32 = 24;
 pub const SOURCE_AUDIO_SRC: i32 = 25;
+pub const SOURCE_IFRAME_SRC: i32 = 26;
 pub const SOURCE_SCRIPT_SRC: i32 = 30;
 pub const SOURCE_INLINE_SCRIPT_SRC: i32 = 40;
 pub const SOURCE_LINK_HREF: i32 = 50;
@@ -187,6 +188,7 @@ impl VisitedUrl {
             SOURCE_SOURCE_SRC => format!("<source src> on {}", source),
             SOURCE_VIDEO_SRC => format!("<video src> on {}", source),
             SOURCE_AUDIO_SRC => format!("<audio src> on {}", source),
+            SOURCE_IFRAME_SRC => format!("<iframe src> on {}", source),
             SOURCE_SCRIPT_SRC => format!("<script src> on {}", source),
             SOURCE_INLINE_SCRIPT_SRC => format!("<script> on {}", source),
             SOURCE_LINK_HREF => format!("<link href> on {}", source),
@@ -208,6 +210,7 @@ impl VisitedUrl {
             SOURCE_SOURCE_SRC => "<source src>",
             SOURCE_VIDEO_SRC => "<video src>",
             SOURCE_AUDIO_SRC => "<audio src>",
+            SOURCE_IFRAME_SRC => "<iframe src>",
             SOURCE_SCRIPT_SRC => "<script src>",
             SOURCE_INLINE_SCRIPT_SRC => "inline <script src>",
             SOURCE_LINK_HREF => "<link href>",

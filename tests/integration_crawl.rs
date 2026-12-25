@@ -10758,3 +10758,84 @@ fn a_url_written_with_a_backslash_is_judged_by_the_host_it_resolves_to() {
     assert_eq!(targets(&other), ["/img/d.png", "/img/e.png"]);
     assert_eq!(targets(&server), ["/", "/dir/same.html"]);
 }
+
+/// Three references a browser loads and the crawler used to miss or cut: a `srcset` candidate
+/// after a bare comma or on its own line, a quoted URL that holds the other kind of quote, and
+/// the page of an `<iframe>` with what that page loads.
+#[test]
+fn srcset_candidates_quoted_urls_and_frames_are_requested_as_a_browser_requests_them() {
+    let html = |body: &str| Route {
+        path: "/",
+        headers: vec![("Content-Type", "text/html; charset=utf-8".to_string())],
+        body: body.as_bytes().to_vec(),
+    };
+    let page = "<html><head><title>Home</title>\
+        <link rel=\"stylesheet\" href=\"/css/o'c.css\"></head><body><h1>Home</h1>\
+        <img src=\"/img/a.png\" srcset=\"/img/a.png 1x,/img/a-2x.png 2x\" alt=\"a\">\
+        <img srcset=\"/img/b.png 480w,\n   /img/b-800.png 800w\" alt=\"b\">\
+        <a href='/say.html?q=\"hi\"'>say</a>\
+        <iframe src=\"/frame.html\"></iframe>\
+        <iframe src=\"https://frames.example/embed/1\"></iframe>\
+        </body></html>";
+    let server = RecordingServer::start(vec![
+        html(page),
+        Route {
+            path: "/frame.html",
+            headers: vec![("Content-Type", "text/html; charset=utf-8".to_string())],
+            body: b"<html><head><title>Frame</title></head><body><h1>Frame</h1><img src=\"/img/in-frame.png\" alt=\"f\"></body></html>".to_vec(),
+        },
+        Route {
+            path: "/css/o'c.css",
+            headers: vec![("Content-Type", "text/css".to_string())],
+            body: b"body{color:#000}".to_vec(),
+        },
+    ]);
+
+    let json = run_crawler_json(&[
+        NO_CONFIG_FILE,
+        &format!("--url={}", server.url()),
+        "--analyzer-filter-regex=/SkippedUrls/",
+        "--http-cache-dir=",
+        "--output=json",
+    ]);
+
+    let mut targets: Vec<String> = (server.requests().iter())
+        .filter_map(|head| head.split_whitespace().nth(1).map(str::to_string))
+        .filter(|target| target != "/robots.txt")
+        .collect();
+    targets.sort();
+    assert_eq!(
+        targets,
+        [
+            "/",
+            "/css/o'c.css",
+            "/frame.html",
+            "/img/a-2x.png",
+            "/img/a.png",
+            "/img/b-800.png",
+            "/img/b.png",
+            "/img/in-frame.png",
+            "/say.html?q=%22hi%22",
+        ]
+    );
+    // The stylesheet is found under its whole name, and the frame of another site is skipped
+    // like a link to it
+    let status_of = |path: &str| {
+        (json["results"].as_array().expect("results").iter())
+            .find(|row| row["url"].as_str().is_some_and(|url| url.ends_with(path)))
+            .map(|row| row["status"].as_str().unwrap_or_default().to_string())
+    };
+    assert_eq!(status_of("/css/o'c.css").as_deref(), Some("200"));
+    assert_eq!(status_of("/frame.html").as_deref(), Some("200"));
+    let skipped: Vec<(&str, &str, &str)> = (json["tables"]["skipped"]["rows"].as_array().expect("the skipped table"))
+        .iter()
+        .map(|row| {
+            let field = |name: &str| row[name].as_str().unwrap_or_default();
+            (field("reason"), field("url"), field("sourceAttr"))
+        })
+        .collect();
+    assert_eq!(
+        skipped,
+        [("Not allowed host", "https://frames.example/embed/1", "<iframe src>")]
+    );
+}

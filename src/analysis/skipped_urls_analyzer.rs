@@ -51,6 +51,7 @@ impl SkippedUrlsAnalyzer {
             23 => "<source src>",
             24 => "<video src>",
             25 => "<audio src>",
+            26 => "<iframe src>",
             30 => "<script src>",
             40 => "inline <script src>",
             50 => "<link href>",
