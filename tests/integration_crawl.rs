@@ -9842,3 +9842,52 @@ fn stylesheet_url_inside_a_comment_or_string_is_not_requested() {
         "robots.txt, the page, the stylesheet and one image: {heads:#?}"
     );
 }
+
+/// The text of a `<style>` element is a stylesheet: every `url()` in it is requested, whatever
+/// its extension, unless it is inside a CSS comment or string. Script (`new URL(location.href)`,
+/// `URL.createObjectURL(blob)`), a `<style>` that is only the text of a script string or of a
+/// `<textarea>`, and prose are not CSS, so nothing is requested for them.
+#[test]
+fn every_url_of_a_style_element_is_requested_but_not_script_or_text() {
+    let server = RecordingServer::start(vec![Route {
+        path: "/",
+        headers: vec![("Content-Type", "text/html; charset=utf-8".to_string())],
+        body: br#"<html><head><title>Home</title>
+<style>/* .old{background:url(/old/pattern)} */ body:after{content:"url(/in-string)"}
+body{background:url(/missing/pattern)}</style>
+<script>var u = new URL(location.href); var b = URL.createObjectURL(blob);
+var s = "<style>a{background:url(/in-script)}</style>";</script></head><body>
+<textarea><style>a{background:url(/in-textarea)}</style></textarea>
+<p>Use url(/path-in-prose) in CSS.</p></body></html>"#
+            .to_vec(),
+    }]);
+    let output = run_crawler(&[
+        NO_CONFIG_FILE,
+        &format!("--url={}", server.url()),
+        "--output=json",
+        "--analyzer-filter-regex=/Page404/",
+        "--http-cache-dir=",
+        "--output-html-report=",
+        "--output-json-file=",
+        "--output-text-file=",
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON on stdout");
+
+    let heads = server.requests();
+    let mut requested: Vec<&str> = heads.iter().filter_map(|head| head.split_whitespace().nth(1)).collect();
+    requested.sort();
+    assert_eq!(requested, ["/", "/missing/pattern", "/robots.txt"], "{heads:#?}");
+    let not_found: Vec<&str> = json["tables"]["404"]["rows"]
+        .as_array()
+        .expect("the 404 table")
+        .iter()
+        .filter_map(|row| row["url"].as_str())
+        .collect();
+    assert_eq!(not_found, [format!("{}missing/pattern", server.url())]);
+}

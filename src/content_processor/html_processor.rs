@@ -63,6 +63,20 @@ static RE_IMG_OR_SOURCE_TAG_START: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)^
 static RE_TAG_ATTRIBUTE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r#"([\s/]*)([^\s/>=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>][^\s>]*))?)?"#).unwrap());
 
+/// The start of a comment, or a start tag: 1 = tag name, 2 = its attributes, read like those of
+/// `RE_IMG_OR_SOURCE_TAG`.
+static RE_COMMENT_OR_START_TAG: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r#"(?is)<!--|<([a-z][^\s/>]*)((?:[\s/](?:[\s/]|[^\s/>=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>][^\s>]*)?)?)*)?)>"#,
+    )
+    .unwrap()
+});
+
+/// Elements whose content is text, never markup.
+const RAW_TEXT_ELEMENTS: &[&str] = &[
+    "script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes",
+];
+
 /// URL-valued image attributes of `<img>`/`<source>`: `src` and its lazy-loading variants.
 const IMAGE_URL_ATTRIBUTES: &[&str] = &["src", "data-src", "data-lazy-src", "data-original"];
 
@@ -224,17 +238,14 @@ impl HtmlProcessor {
         add_hits(found_urls, urls, &source_url_str, UrlSource::AHref);
     }
 
-    /// Find font URLs in CSS and link tags
-    fn find_fonts(&self, html: &str, source_url: &ParsedUrl, found_urls: &mut FoundUrls) {
+    /// Find font URLs in link tags and, outside the CSS of the page (`css`), in `url()`
+    fn find_fonts(&self, html: &str, css: &[InlineCss], source_url: &ParsedUrl, found_urls: &mut FoundUrls) {
         let source_url_str = source_url.get_full_url(true, false);
 
-        // CSS @font-face url()
-        add_hits(
-            found_urls,
-            capture_hits(&RE_FONT_URL, html),
-            &source_url_str,
-            UrlSource::CssUrl,
-        );
+        // url() of a font in script or other text
+        let mut font_urls = capture_hits(&RE_FONT_URL, html);
+        font_urls.retain(|hit| !is_inline_css(css, hit.offset));
+        add_hits(found_urls, font_urls, &source_url_str, UrlSource::CssUrl);
 
         // <link href="...(font extensions)"
         add_hits(
@@ -245,8 +256,8 @@ impl HtmlProcessor {
         );
     }
 
-    /// Find image URLs from various sources
-    fn find_images(&self, html: &str, source_url: &ParsedUrl, found_urls: &mut FoundUrls) {
+    /// Find image URLs from various sources; a `url()` only outside the CSS of the page (`css`)
+    fn find_images(&self, html: &str, css: &[InlineCss], source_url: &ParsedUrl, found_urls: &mut FoundUrls) {
         let source_url_str = source_url.get_full_url(true, false);
 
         // <img>/<source> image attributes, lazy-loading variants included (#109)
@@ -300,13 +311,10 @@ impl HtmlProcessor {
             UrlSource::LinkHref,
         );
 
-        // CSS url() with image extensions
-        add_hits(
-            found_urls,
-            capture_hits(&RE_CSS_URL_IMAGE, html),
-            &source_url_str,
-            UrlSource::CssUrl,
-        );
+        // url() of an image in script or other text
+        let mut image_urls = capture_hits(&RE_CSS_URL_IMAGE, html);
+        image_urls.retain(|hit| !is_inline_css(css, hit.offset));
+        add_hits(found_urls, image_urls, &source_url_str, UrlSource::CssUrl);
 
         // srcset candidates of <img>/<source> (collected above) and imagesrcset
         for caps in RE_IMAGESRCSET.captures_iter(html) {
@@ -846,12 +854,20 @@ impl ContentProcessor for HtmlProcessor {
             self.find_href_urls(content, source_url, &mut found_urls);
         }
 
+        // The CSS of the page is read by the CssProcessor, which knows CSS: the `url()` patterns
+        // here are for script and other text.
+        let css = if self.config.fonts_enabled || self.config.images_enabled {
+            inline_css(content)
+        } else {
+            Vec::new()
+        };
+
         if self.config.fonts_enabled {
-            self.find_fonts(content, source_url, &mut found_urls);
+            self.find_fonts(content, &css, source_url, &mut found_urls);
         }
 
         if self.config.images_enabled {
-            self.find_images(content, source_url, &mut found_urls);
+            self.find_images(content, &css, source_url, &mut found_urls);
         }
 
         if self.config.files_enabled {
@@ -1133,6 +1149,64 @@ fn split_at_scripts(html: &str) -> Vec<&str> {
     }
     parts.push(&html[start..]);
     parts
+}
+
+/// CSS in an HTML page, as a byte range of the page: the text of a `<style>` element.
+pub(crate) struct InlineCss {
+    pub range: std::ops::Range<usize>,
+}
+
+/// The CSS of the page `html`, in order. The page is read from start to end as the browser reads
+/// it, so a `<style>` that is only text is not CSS: one in a comment, in a script string, in a
+/// `<textarea>` or `<title>`, or in an attribute value. Neither is a `<style>` with a `type`
+/// other than `text/css`.
+pub(crate) fn inline_css(html: &str) -> Vec<InlineCss> {
+    let mut css = Vec::new();
+    let mut position = 0;
+    while let Some(tag) = RE_COMMENT_OR_START_TAG.captures_at(html, position) {
+        position = tag.get(0).map_or(html.len(), |m| m.end());
+        let Some(name) = tag.get(1) else {
+            // A comment runs to its `-->`, which may share the dashes of `<!--` (`<!-->`)
+            let dashes = position - 2;
+            position = html[dashes..].find("-->").map_or(html.len(), |end| dashes + end + 3);
+            continue;
+        };
+        let Some(name) = RAW_TEXT_ELEMENTS
+            .iter()
+            .find(|raw| name.as_str().eq_ignore_ascii_case(raw))
+        else {
+            continue;
+        };
+        // The text of such an element runs to its end tag, whatever it holds
+        let end = html[position..]
+            .match_indices("</")
+            .map(|(at, _)| position + at)
+            .find(|at| starts_with_tag(&html[at + 2..], name))
+            .unwrap_or(html.len());
+        if *name == "style" && is_css_type(tag.get(2).map_or("", |m| m.as_str())) {
+            css.push(InlineCss { range: position..end });
+        }
+        position = end;
+    }
+    css
+}
+
+/// Whether a `<style>` with these attributes holds CSS for a browser: it has no `type`, an empty
+/// one or `text/css`.
+fn is_css_type(attributes: &str) -> bool {
+    RE_TAG_ATTRIBUTE
+        .captures_iter(attributes)
+        .find(|attribute| attribute[2].eq_ignore_ascii_case("type"))
+        .is_none_or(|attribute| {
+            let value = attribute.get(3).or(attribute.get(4)).or(attribute.get(5));
+            value.is_none_or(|value| value.is_empty() || value.as_str().eq_ignore_ascii_case("text/css"))
+        })
+}
+
+/// Whether the byte at `offset` of the page lies in its CSS (`css` as returned by `inline_css`).
+pub(crate) fn is_inline_css(css: &[InlineCss], offset: usize) -> bool {
+    let next = css.partition_point(|part| part.range.end <= offset);
+    css.get(next).is_some_and(|part| part.range.start <= offset)
 }
 
 /// Quote and value of an image attribute captured by `RE_TAG_ATTRIBUTE`, when the value can be a URL
@@ -1589,6 +1663,87 @@ mod tests {
         // The whitespace around the URL is not part of it: the offset is where the URL starts
         assert_eq!(found(&urls, "/x").offset, html.find("/x"));
         assert_eq!(found(&urls, "/b.png").text.as_deref(), Some("Pic"));
+    }
+
+    #[test]
+    fn only_real_style_elements_are_inline_css() {
+        let html = concat!(
+            "<html><head><title>T <style>a{background:url(/in-title)}</style></title>\r\n",
+            "<style>a{background:url(/plain)}</style>\r\n",
+            "<STYLE media=\"print\" TYPE >b{background:url(/upper)}</STYLE >\r\n",
+            "<style type=\"Text/CSS\">c{background:url(/typed)}</style>\r\n",
+            "<style type=\"text/x-template\">d{background:url(/template)}</style>\r\n",
+            "<style media=\"x\" type=' text/css '>d{background:url(/type-with-spaces)}</style>\r\n",
+            "<script>var c = \"<!--\";</script><style>e{background:url(/after-script)}</style>\r\n",
+            "<script>var s = \"<style>a{background:url(/in-script)}</style>\";</script>\r\n",
+            "</head><body>\r\n",
+            "<!-- <style>a{background:url(/in-comment)}</style> -->\r\n",
+            "<!--><style>f{background:url(/after-empty-comment)}</style>\r\n",
+            "<textarea><style>a{background:url(/in-textarea)}</style></textarea>\r\n",
+            "<p title=\"<style>a{background:url(/in-attribute)}</style>\">Write &lt;style&gt; or url(/in-prose).</p>\r\n",
+            "<pre><style>g{background:url(/style-in-pre)}</style></pre>\r\n",
+            "<pre>&lt;style&gt;a{background:url(/escaped)}&lt;/style&gt;</pre>\r\n",
+            "<styles>a{background:url(/other-tag)}</styles>\r\n",
+            "<style><!--\n h{background:url(/legacy)}\n--></style>\r\n",
+            "<style>i{background:url(/not-closed)}</styles>",
+        );
+        let css: Vec<&str> = inline_css(html).iter().map(|part| &html[part.range.clone()]).collect();
+        assert_eq!(
+            css,
+            [
+                "a{background:url(/plain)}",
+                "b{background:url(/upper)}",
+                "c{background:url(/typed)}",
+                "e{background:url(/after-script)}",
+                "f{background:url(/after-empty-comment)}",
+                "g{background:url(/style-in-pre)}",
+                "<!--\n h{background:url(/legacy)}\n-->",
+                "i{background:url(/not-closed)}</styles>",
+            ]
+        );
+        let css = inline_css(html);
+        for (needle, expected) in [
+            ("/plain", true),
+            ("/legacy", true),
+            ("/in-script", false),
+            ("<html>", false),
+        ] {
+            assert_eq!(is_inline_css(&css, html.find(needle).unwrap()), expected, "{needle}");
+        }
+        // The end of a range is the `<` of the end tag
+        assert!(!is_inline_css(&css, html.find("</style>\r\n<STYLE").unwrap()));
+    }
+
+    #[test]
+    fn url_patterns_leave_the_css_of_the_page_to_the_css_processor() {
+        let html = concat!(
+            "<style>a{background:url(/img/in-style.png)} @font-face{src:url(/fonts/in-style.woff2)}</style>",
+            "<script>el.style.background = \"url(/img/in-script.png)\"; var f = \"url(/fonts/in-script.woff2)\";</script>",
+        );
+        let source = ParsedUrl::parse("https://example.com/", None);
+        let urls = HtmlProcessor::new(make_config()).find_urls(html, &source).unwrap();
+        let mut found_urls: Vec<&str> = urls.get_urls().values().map(|u| u.url.as_str()).collect();
+        found_urls.sort();
+        assert_eq!(found_urls, ["/fonts/in-script.woff2", "/img/in-script.png"]);
+        for url in found_urls {
+            assert_eq!(found(&urls, url).offset, html.find(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn url_patterns_skip_the_css_of_the_page_left_after_its_comments() {
+        let mut config = make_config();
+        config.ignore_html_comments = true;
+        let html = "<!-- x --><style>a{background:url(/img/in-style.png)}</style><!-- y -->\
+                    <script>el.style.background = \"url(/img/in-script.png)\";</script>";
+        let source = ParsedUrl::parse("https://example.com/", None);
+        let urls = HtmlProcessor::new(config).find_urls(html, &source).unwrap();
+        let found_urls: Vec<&str> = urls.get_urls().values().map(|u| u.url.as_str()).collect();
+        assert_eq!(found_urls, ["/img/in-script.png"]);
+        assert_eq!(
+            found(&urls, "/img/in-script.png").offset,
+            html.find("/img/in-script.png")
+        );
     }
 
     #[test]

@@ -10,6 +10,7 @@ use regex::Regex;
 
 use crate::content_processor::base_processor::{ProcessorConfig, StoredUrlFn, convert_url_to_relative, is_relevant};
 use crate::content_processor::content_processor::ContentProcessor;
+use crate::content_processor::html_processor::{inline_css, is_inline_css};
 use crate::engine::found_url::UrlSource;
 use crate::engine::found_urls::FoundUrls;
 use crate::engine::parsed_url::ParsedUrl;
@@ -114,22 +115,29 @@ impl CssProcessor {
         result
     }
 
-    /// The `url()` references of `content`. In a stylesheet (`every_url`) each one is a file the
-    /// browser loads, unless it is inside a comment or a string; one without an image, font or CSS
-    /// extension counts as an image. In HTML, where the pattern also matches script and text, only
-    /// those with such an extension are kept.
-    fn find_css_urls(&self, content: &str, source_url: &ParsedUrl, every_url: bool) -> Option<FoundUrls> {
-        let source_url_str = source_url.get_full_url(true, false);
+    /// Adds the `url()` references of `css` to `found_urls`. In CSS (`every_url`: a stylesheet or
+    /// the text of a `<style>` element) each one is a file the browser loads, unless it is inside a
+    /// comment or a string; one without an image, font or CSS extension counts as an image. In
+    /// other text (a whole HTML page, where the pattern also matches script and prose) only those
+    /// with such an extension are kept. `in_page` maps the offset of a URL in `css` to its offset
+    /// in the page; `None` means the URL is not taken from this text.
+    fn add_css_urls(
+        &self,
+        found_urls: &mut FoundUrls,
+        css: &str,
+        every_url: bool,
+        source_url: &str,
+        in_page: impl Fn(usize) -> Option<usize>,
+    ) {
         let not_css = if every_url {
-            css_comments_and_strings(content)
+            css_comments_and_strings(css)
         } else {
             Vec::new()
         };
 
         // Find all url() references in CSS
-        let mut found_urls = FoundUrls::new();
         let mut position = 0;
-        while let Some(caps) = RE_CSS_URL.captures_at(content, position) {
+        while let Some(caps) = RE_CSS_URL.captures_at(css, position) {
             let Some(whole) = caps.get(0) else { break };
             position = whole.end();
             // A match that starts in a comment or a string may run past its end and take a real
@@ -150,7 +158,7 @@ impl CssProcessor {
                 if !is_font && !is_css && !RE_IS_IMAGE.is_match(url) {
                     // Not a file to load: `url(var(--x))` is an invalid token, which browsers
                     // ignore, and `@namespace url(…)` only names an XML namespace.
-                    let statement = content[..m.start()].rsplit([';', '{', '}']).next().unwrap_or("");
+                    let statement = css[..m.start()].rsplit([';', '{', '}']).next().unwrap_or("");
                     let is_namespace = statement.trim_start().to_ascii_lowercase().starts_with("@namespace");
                     if !every_url || url.contains('(') || is_namespace {
                         continue;
@@ -162,22 +170,28 @@ impl CssProcessor {
                     || (self.config.fonts_enabled && is_font)
                     || (self.config.styles_enabled && is_css)
                 {
-                    found_urls.add_url_with_details(url, m.start(), None, &source_url_str, UrlSource::CssUrl);
+                    // The URL starts after the whitespace of `url(" x ")`
+                    let whitespace = m.as_str().len() - m.as_str().trim_ascii_start().len();
+                    if let Some(offset) = in_page(m.start() + whitespace) {
+                        found_urls.add_url_with_details(url, offset, None, source_url, UrlSource::CssUrl);
+                    }
                 }
             }
-        }
-
-        if found_urls.get_count() > 0 {
-            Some(found_urls)
-        } else {
-            None
         }
     }
 }
 
 impl ContentProcessor for CssProcessor {
     fn find_urls(&self, content: &str, source_url: &ParsedUrl) -> Option<FoundUrls> {
-        self.find_css_urls(content, source_url, false)
+        let mut found_urls = FoundUrls::new();
+        self.add_css_urls(
+            &mut found_urls,
+            content,
+            false,
+            &source_url.get_full_url(true, false),
+            Some,
+        );
+        (found_urls.get_count() > 0).then_some(found_urls)
     }
 
     fn find_urls_for_content_type(
@@ -186,7 +200,29 @@ impl ContentProcessor for CssProcessor {
         content_type: ContentTypeId,
         source_url: &ParsedUrl,
     ) -> Option<FoundUrls> {
-        self.find_css_urls(content, source_url, content_type == ContentTypeId::Stylesheet)
+        let source_url = source_url.get_full_url(true, false);
+        let mut found_urls = FoundUrls::new();
+        if content_type == ContentTypeId::Html {
+            // The text of each <style> element is CSS and is read as such. The rest of the page is
+            // script and other text, so the pass over the whole page leaves the CSS out.
+            let css = inline_css(content);
+            for part in &css {
+                self.add_css_urls(
+                    &mut found_urls,
+                    &content[part.range.clone()],
+                    true,
+                    &source_url,
+                    |offset| Some(part.range.start + offset),
+                );
+            }
+            self.add_css_urls(&mut found_urls, content, false, &source_url, |offset| {
+                (!is_inline_css(&css, offset)).then_some(offset)
+            });
+        } else {
+            let every_url = content_type == ContentTypeId::Stylesheet;
+            self.add_css_urls(&mut found_urls, content, every_url, &source_url, Some);
+        }
+        (found_urls.get_count() > 0).then_some(found_urls)
     }
 
     fn apply_content_changes_before_url_parsing(
@@ -295,7 +331,7 @@ mod tests {
     }
 
     #[test]
-    fn every_url_of_a_stylesheet_is_found_but_html_keeps_the_extension_filter() {
+    fn every_url_of_css_is_found_but_script_and_text_keep_the_extension_filter() {
         let processor = CssProcessor::new(make_config());
         let css = "a{background:url(bg/pattern)} b{background:url('/img?id=3')} c{cursor:url(x.cur),auto} \
                    d{background:url(data:image/png;base64,AAAA)} e{fill:url(#frag)} f{background:url(about:blank)} \
@@ -307,14 +343,19 @@ mod tests {
             ["/a.png", "/img?id=3", "bg/pattern", "x.cur"]
         );
 
+        // The text of a <style> element is CSS like a stylesheet. Script, a <style> that is the
+        // text of a script string, of a <textarea> or of a comment, and prose are not.
         let html = format!(
-            "<html><head><style>{css}</style><script>var u = new URL(location.href);</script></head>\
-             <body><div style=\"background:url(bg/inline)\"></div><p>Use url(path-in-prose) in CSS.</p></body></html>"
+            "<html><head><style>{css}</style><script>var u = new URL(location.href); \
+             var b = URL.createObjectURL(blob); var s = \"<style>a{{background:url(/in-script)}}</style>\";</script>\
+             </head><body><div style=\"background:url(bg/inline)\"></div><p>Use url(path-in-prose) in CSS.</p>\
+             <textarea><style>a{{background:url(/in-textarea)}}</style></textarea>\
+             <!-- <style>a{{background:url(/in-comment)}}</style> --></body></html>"
         );
         let page = ParsedUrl::parse("https://example.com/", None);
         assert_eq!(
             sorted_urls(processor.find_urls_for_content_type(&html, ContentTypeId::Html, &page)),
-            ["/a.png"]
+            ["/a.png", "/img?id=3", "bg/pattern", "x.cur"]
         );
     }
 
@@ -328,6 +369,52 @@ mod tests {
         assert_eq!(
             sorted_urls(processor.find_urls_for_content_type(css, ContentTypeId::Stylesheet, &source)),
             ["/f.woff2"]
+        );
+    }
+
+    #[test]
+    fn a_style_element_url_without_a_known_extension_counts_as_an_image() {
+        let html = "<style>a{background:url(bg/pattern)} @font-face{src:url(/f.woff2)}</style>";
+        let page = ParsedUrl::parse("https://example.com/", None);
+        let urls = |config: ProcessorConfig| {
+            sorted_urls(CssProcessor::new(config).find_urls_for_content_type(html, ContentTypeId::Html, &page))
+        };
+        let mut config = make_config();
+        config.images_enabled = false;
+        assert_eq!(urls(config), ["/f.woff2"]);
+        let mut config = make_config();
+        config.fonts_enabled = false;
+        assert_eq!(urls(config), ["bg/pattern"]);
+    }
+
+    #[test]
+    fn urls_of_a_style_element_carry_their_offset_in_the_page() {
+        let processor = CssProcessor::new(make_config());
+        let html = "<p>\u{e9}</p>\r\n<style>\r\n a{background:url( \"bg/pattern\" )} \
+                    b{background:url(\" /img/b.png \")}</style>\r\n<script>var s = \"url( /img/c.png )\";</script>";
+        let page = ParsedUrl::parse("https://example.com/", None);
+        let found = processor
+            .find_urls_for_content_type(html, ContentTypeId::Html, &page)
+            .unwrap();
+        for url in ["bg/pattern", "/img/b.png", "/img/c.png"] {
+            let found_url = found.get_urls().values().find(|u| u.url == url);
+            assert_eq!(found_url.and_then(|u| u.offset), html.find(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_url_inside_a_comment_or_string_of_a_style_element_is_not_a_url() {
+        let processor = CssProcessor::new(make_config());
+        // With and without a known extension. The last rule is a data: URL, whose own text
+        // holds a `url(`.
+        let html = "<style>/* .old{background:url(/img/old)} .older{background:url(/img/older.png)} */\n\
+                    a:after{content:\"url(/img/in-string)\"} b:after{content:'url(/img/in-string.png)'}\n\
+                    c{background:url(/img/live)}\n\
+                    d{background:url(\"data:image/svg+xml,%3Csvg fill='url(%23g)'/%3E\")}</style>";
+        let page = ParsedUrl::parse("https://example.com/", None);
+        assert_eq!(
+            sorted_urls(processor.find_urls_for_content_type(html, ContentTypeId::Html, &page)),
+            ["/img/live"]
         );
     }
 
