@@ -610,8 +610,9 @@ impl Crawler {
                     .get(&format!("{}:{}", http_request_host, port))
                     .map(|v| v.value().clone());
 
-                // Rate limiting: skip delay for cached responses (no actual HTTP request needed)
                 let origin_for_request = if set_origin { origin.as_deref() } else { None };
+
+                // Rate limiting: skip delay for cached responses (no actual HTTP request needed)
                 if !http_client.is_url_cached(
                     &http_request_host,
                     port,
@@ -621,7 +622,6 @@ impl Crawler {
                     final_user_agent,
                     accept_header,
                     &options.accept_encoding,
-                    origin_for_request,
                     use_http_auth,
                 ) {
                     let sleep_duration = {

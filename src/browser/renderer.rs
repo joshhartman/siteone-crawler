@@ -378,7 +378,6 @@ impl Fetcher for BrowserRenderer {
         _user_agent: &str,
         _accept: &str,
         _accept_encoding: &str,
-        _origin: Option<&str>,
         _use_http_auth_if_configured: bool,
     ) -> bool {
         // The browser always fetches rendered documents live (it does not use the HTTP cache),

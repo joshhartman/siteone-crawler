@@ -130,6 +130,8 @@ impl HttpClient {
                 .map(|e| e.to_string())
         });
 
+        // `Origin` is sent (below) but is not part of the key: whether a request carries it depends
+        // on timing, and one URL has one entry.
         let args_for_cache: Vec<String> = vec![
             host.to_string(),
             port.to_string(),
@@ -139,7 +141,6 @@ impl HttpClient {
             user_agent.to_string(),
             accept.to_string(),
             accept_encoding.to_string(),
-            origin.unwrap_or("").to_string(),
         ];
         let cache_key = self.get_cache_key(
             host,
@@ -412,7 +413,6 @@ impl HttpClient {
         user_agent: &str,
         accept: &str,
         accept_encoding: &str,
-        origin: Option<&str>,
         use_http_auth_if_configured: bool,
     ) -> bool {
         if self.cache_dir.is_none() || url.contains(' ') {
@@ -434,7 +434,6 @@ impl HttpClient {
             user_agent.to_string(),
             accept.to_string(),
             accept_encoding.to_string(),
-            origin.unwrap_or("").to_string(),
         ];
         let cache_key = self.get_cache_key(
             host,
@@ -459,7 +458,8 @@ impl HttpClient {
     /// Generate a cache key from request parameters. Credentials (`--http-auth`, `--header`) are part
     /// of the key when the request actually carries them (`with_credentials`, the scope decision), so
     /// authenticated and anonymous responses never share an entry; a request without credentials
-    /// has the same key as in earlier versions.
+    /// has the same key as in earlier versions. The `Origin` header is not part of the key; a
+    /// request sent without it has the same key as in earlier versions.
     fn get_cache_key(
         &self,
         host: &str,
@@ -534,7 +534,6 @@ impl Fetcher for HttpClient {
         user_agent: &str,
         accept: &str,
         accept_encoding: &str,
-        origin: Option<&str>,
         use_http_auth_if_configured: bool,
     ) -> bool {
         // Explicit path to the inherent method (the trait method shares its name).
@@ -548,7 +547,6 @@ impl Fetcher for HttpClient {
             user_agent,
             accept,
             accept_encoding,
-            origin,
             use_http_auth_if_configured,
         )
     }
@@ -1196,10 +1194,90 @@ mod tests {
                 "test-agent",
                 "*/*",
                 "identity",
-                None,
                 with_credentials,
             ));
         }
+    }
+
+    /// One URL has one cache entry whether or not its request carries `Origin`: in a crawl that
+    /// depends on timing, and a start URL never has it. The header itself is still sent.
+    #[tokio::test]
+    async fn origin_header_is_not_part_of_the_cache_key() {
+        let cache = tempfile::tempdir().unwrap();
+        let client = HttpClient::new(
+            None,
+            None,
+            Some(cache.path().to_string_lossy().into_owned()),
+            false,
+            None,
+            false,
+        );
+        // The server answers one request only: a second one would end with a connection error.
+        let (port, request_head) = serve_once(raw_response("Content-Type: text/css\r\n", b"body{}"));
+        let fetch = |origin: Option<&'static str>| {
+            client.request(
+                "127.0.0.1",
+                port,
+                "http",
+                "/style.css",
+                "GET",
+                5,
+                "test-agent",
+                "*/*",
+                "identity",
+                origin,
+                false,
+                None,
+            )
+        };
+
+        let live = fetch(Some("http://site.example")).await.unwrap();
+        assert_eq!(live.status_code, 200);
+        assert!(!live.is_loaded_from_cache());
+        let head = request_head.recv().unwrap().to_ascii_lowercase();
+        assert!(
+            head.contains("\r\norigin: http://site.example\r\n"),
+            "the header is still sent: {head}"
+        );
+
+        for origin in [None, Some("http://site.example"), Some("https://shop.example")] {
+            let cached = fetch(origin).await.unwrap();
+            assert!(cached.is_loaded_from_cache(), "a request with Origin {origin:?}");
+            assert_eq!(cached.body.as_deref(), Some(&b"body{}"[..]));
+        }
+        assert!(client.is_url_cached(
+            "127.0.0.1",
+            port,
+            "http",
+            "/style.css",
+            "GET",
+            "test-agent",
+            "*/*",
+            "identity",
+            false,
+        ));
+
+        // The entry has the name earlier versions gave to a request without `Origin`, so the
+        // entries they stored for such requests are still read. (The name has no extension: the
+        // URL of a request is a path, as in a crawl.)
+        let args: Vec<String> = [
+            "127.0.0.1",
+            &port.to_string(),
+            "http",
+            "/style.css",
+            "GET",
+            "test-agent",
+            "*/*",
+            "identity",
+        ]
+        .iter()
+        .map(|arg| arg.to_string())
+        .collect();
+        let key = client.get_cache_key("127.0.0.1", port, &args, None, false);
+        assert!(
+            Path::new(&client.get_cache_file_path(&key).unwrap()).is_file(),
+            "no cache file {key}"
+        );
     }
 
     #[test]

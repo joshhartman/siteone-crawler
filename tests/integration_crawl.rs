@@ -1485,6 +1485,125 @@ fn http_cache_hit_keeps_content_encoding_and_decoded_size() {
     }
 }
 
+/// A route of an HTML page for the HTTP cache tests below.
+fn cache_test_page(path: &'static str, body: &str) -> Route {
+    Route {
+        path,
+        headers: vec![("Content-Type", "text/html; charset=utf-8".to_string())],
+        body: format!("<!DOCTYPE html><html lang=\"en\"><head><title>T</title></head><body>{body}</body></html>")
+            .into_bytes(),
+    }
+}
+
+/// Crawls `url` with the HTTP cache in `cache` and expects exit code 0.
+fn crawl_with_http_cache(url: &str, cache: &Path, extra: &[&str]) {
+    let mut args = vec![
+        NO_CONFIG_FILE.to_string(),
+        format!("--url={url}"),
+        LOCAL_ANALYZERS.to_string(),
+        format!("--http-cache-dir={}", cache.display()),
+        "--output-html-report=".to_string(),
+        "--output-json-file=".to_string(),
+        "--output-text-file=".to_string(),
+    ];
+    args.extend(extra.iter().map(|arg| arg.to_string()));
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let output = run_crawler(&args);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// The `Origin` header is not part of the HTTP cache key: a page requested with it (found as a
+/// link) and without it (as a start URL, which is also what a retry of the GUI requests) has one
+/// cache entry.
+#[test]
+fn a_link_and_a_start_url_share_one_http_cache_entry() {
+    let tmp = TempDir::new("cache-origin");
+    let server = RecordingServer::start(vec![
+        cache_test_page("/", r#"<a href="/page.html">Page</a>"#),
+        cache_test_page("/page.html", "<p>Page</p>"),
+    ]);
+    let cache = tmp.path.join("cache");
+    let page_requests = || -> Vec<String> {
+        server
+            .requests()
+            .into_iter()
+            .filter(|head| head.starts_with("GET /page.html "))
+            .collect()
+    };
+
+    // With one worker the page is recorded before its link is requested, so the link's request
+    // carries `Origin`.
+    crawl_with_http_cache(&server.url(), &cache, &["--workers=1"]);
+    let requests = page_requests();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert!(
+        requests[0]
+            .to_ascii_lowercase()
+            .contains(&format!("\r\norigin: http://127.0.0.1:{}\r\n", server.port())),
+        "the link is requested with Origin: {requests:?}"
+    );
+
+    crawl_with_http_cache(&format!("{}page.html", server.url()), &cache, &["--workers=1"]);
+    let requests = page_requests();
+    assert_eq!(
+        requests.len(),
+        1,
+        "the start URL is read from the HTTP cache: {requests:?}"
+    );
+}
+
+/// A second crawl with the same settings reads every URL from the HTTP cache, whatever the
+/// timing of the workers was in either crawl.
+#[test]
+fn a_repeated_crawl_reads_every_url_from_the_http_cache() {
+    let tmp = TempDir::new("cache-repeat");
+    let server = RecordingServer::start(vec![
+        cache_test_page(
+            "/",
+            r#"<link rel="stylesheet" href="/style.css"><script src="/app.js"></script>
+               <a href="/a.html">A</a> <a href="/b.html">B</a>"#,
+        ),
+        cache_test_page("/a.html", r#"<a href="/b.html">B</a> <a href="/">Home</a>"#),
+        cache_test_page("/b.html", "<p>B</p>"),
+        Route {
+            path: "/style.css",
+            headers: vec![("Content-Type", "text/css".to_string())],
+            body: b"body{}".to_vec(),
+        },
+        Route {
+            path: "/app.js",
+            headers: vec![("Content-Type", "application/javascript".to_string())],
+            body: b"console.log(1);".to_vec(),
+        },
+    ]);
+    let cache = tmp.path.join("cache");
+    let request_lines = |heads: &[String]| -> Vec<String> {
+        heads
+            .iter()
+            .map(|head| head.lines().next().unwrap_or_default().to_string())
+            .collect()
+    };
+
+    crawl_with_http_cache(&server.url(), &cache, &[]);
+    let first = request_lines(&server.requests());
+    for path in ["/", "/a.html", "/b.html", "/style.css", "/app.js"] {
+        let requests = first
+            .iter()
+            .filter(|line| line.starts_with(&format!("GET {path} ")))
+            .count();
+        assert_eq!(requests, 1, "{path}: {first:?}");
+    }
+
+    crawl_with_http_cache(&server.url(), &cache, &[]);
+    let second = request_lines(&server.requests()[first.len()..]);
+    assert!(second.is_empty(), "the second crawl sent requests: {second:?}");
+}
+
 /// #107: the crawler must see the server's `Content-Encoding` (the HTTP client used to strip it
 /// while decompressing), so Brotli pages pass the Brotli check; the size stays the decoded length.
 #[test]

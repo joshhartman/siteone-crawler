@@ -89,7 +89,6 @@ pub trait Fetcher: Send + Sync {
         user_agent: &str,
         accept: &str,
         accept_encoding: &str,
-        origin: Option<&str>,
         use_http_auth_if_configured: bool,
     ) -> bool;
 
