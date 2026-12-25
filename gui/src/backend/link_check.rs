@@ -96,16 +96,10 @@ impl CheckSettings {
     }
 }
 
-/// The Chrome major version current on `today` (one release every four weeks since 131 on
-/// 12 November 2024), so the default User-Agent does not age.
-fn chrome_major(today: chrono::NaiveDate) -> i64 {
-    let base = chrono::NaiveDate::from_ymd_opt(2024, 11, 12).unwrap_or(today);
-    131 + (today - base).num_days().max(0) / 28
-}
-
 /// The User-Agent of the check: `custom` (the run's `--user-agent`) with the CLI's rule — a
 /// trailing `!` is removed and means "no signature", otherwise ` SiteOne-Crawler/<version>` is
-/// added — or a current desktop Chrome string with the signature.
+/// added — or the crawler's default desktop string (`siteone_crawler::version::CHROME_MAJOR`)
+/// with the signature.
 pub fn user_agent(custom: Option<&str>) -> String {
     let signature = format!("SiteOne-Crawler/{}", siteone_crawler::version::CODE);
     match custom.map(str::trim).filter(|custom| !custom.is_empty()) {
@@ -113,7 +107,7 @@ pub fn user_agent(custom: Option<&str>) -> String {
         Some(custom) => format!("{custom} {signature}"),
         None => format!(
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{}.0.0.0 Safari/537.36 {signature}",
-            chrome_major(chrono::Local::now().date_naive())
+            siteone_crawler::version::CHROME_MAJOR
         ),
     }
 }
@@ -1034,9 +1028,13 @@ mod tests {
         );
         assert!(default.ends_with(&signature), "{default}");
         assert_eq!(user_agent(Some("  ")), default);
-        let day = |y, m, d| chrono::NaiveDate::from_ymd_opt(y, m, d).expect("date");
-        assert_eq!(chrome_major(day(2024, 11, 12)), 131);
-        assert_eq!(chrome_major(day(2026, 11, 18)), 157);
+        assert_eq!(
+            default,
+            format!(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{}.0.0.0 Safari/537.36 {signature}",
+                siteone_crawler::version::CHROME_MAJOR
+            )
+        );
     }
 
     #[test]
