@@ -187,10 +187,13 @@ fn normalize_url(url: &str, source_url: &str, html_attribute: bool) -> String {
     // Replace escape sequences
     let mut normalized = url.replace("\\ ", "%20").replace(' ', "%20");
 
-    // Trim leading quotes/tabs/spaces
-    normalized = normalized.trim_start_matches(['"', '\'', '\t', ' ']).to_string();
-    // Trim trailing &, quotes, tabs, spaces
-    normalized = normalized.trim_end_matches(['&', '"', '\'', '\t', ' ']).to_string();
+    // A capture from script or other text may carry a quote, a tab or a space at either end and
+    // a trailing `&`. The value of an HTML attribute is the URL as the browser reads it:
+    // `?q=&quot;x&quot;` is `?q="x"`.
+    if !html_attribute {
+        normalized = normalized.trim_start_matches(['"', '\'', '\t', ' ']).to_string();
+        normalized = normalized.trim_end_matches(['&', '"', '\'', '\t', ' ']).to_string();
+    }
 
     // Remove unwanted http(s)://SAME_DOMAIN:SAME_OPTIONAL_PORT
     if HTTP_URL_RE.is_match(&normalized) {
@@ -287,6 +290,38 @@ mod tests {
         for source in [UrlSource::CssUrl, UrlSource::JsUrl, UrlSource::InlineScriptSrc] {
             let found = FoundUrl::new("/caf&eacute;.png?a=1&amp;b=2&#38;c=3", "https://example.com/", source);
             assert_eq!(found.url, "/caf&eacute;.png?a=1&b=2&c=3", "{source:?}");
+        }
+    }
+
+    #[test]
+    fn the_url_of_an_html_attribute_keeps_its_quotes_and_trailing_ampersand() {
+        // The decoded value is the URL as the browser reads it: `?q=&quot;x&quot;` is `?q="x"`.
+        for (raw, expected) in [
+            ("/s?q=&quot;x&quot;", "/s?q=\"x\""),
+            ("/s?q=&#39;x&#39;", "/s?q='x'"),
+            ("/a?x=1&amp;", "/a?x=1&"),
+            ("/a?x=1&", "/a?x=1&"),
+            ("&quot;/x&quot;", "\"/x\""),
+        ] {
+            for source in [UrlSource::AHref, UrlSource::ImgSrc, UrlSource::LinkHref] {
+                let found = FoundUrl::new(raw, "https://example.com/", source);
+                assert_eq!(found.url, expected, "{raw:?} {source:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_capture_from_script_or_css_still_loses_stray_quotes_and_a_trailing_ampersand() {
+        for (raw, expected) in [("\"/x.js\"", "/x.js"), ("'/x'", "/x"), ("/t?x=1&", "/t?x=1")] {
+            for source in [
+                UrlSource::CssUrl,
+                UrlSource::JsUrl,
+                UrlSource::InlineScriptSrc,
+                UrlSource::Sitemap,
+            ] {
+                let found = FoundUrl::new(raw, "https://example.com/", source);
+                assert_eq!(found.url, expected, "{raw:?} {source:?}");
+            }
         }
     }
 

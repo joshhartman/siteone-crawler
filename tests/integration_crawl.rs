@@ -9537,6 +9537,51 @@ fn character_references_in_a_url_attribute_are_decoded() {
     assert_eq!(heads.len(), 9, "robots.txt, the page and its seven URLs: {heads:#?}");
 }
 
+/// A quote written as `&quot;` and a trailing `&` are part of the URL of an attribute: a browser
+/// requests `?q=%22x%22` and `?x=1&`, and so does the crawler.
+#[test]
+fn quotes_and_a_trailing_ampersand_of_a_url_attribute_are_requested_as_a_browser_requests_them() {
+    let server = RecordingServer::start(vec![Route {
+        path: "/",
+        headers: vec![("Content-Type", "text/html; charset=utf-8".to_string())],
+        body: r#"<html><head><title>Home</title></head><body>
+<a href="/s?q=&quot;x&quot;">a</a> <a href="/a?x=1&amp;">b</a>
+</body></html>"#
+            .as_bytes()
+            .to_vec(),
+    }]);
+    let output = run_crawler(&[
+        NO_CONFIG_FILE,
+        &format!("--url={}", server.url()),
+        LOCAL_ANALYZERS,
+        "--http-cache-dir=",
+        "--output-html-report=",
+        "--output-json-file=",
+        "--output-text-file=",
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let heads = server.requests();
+    for path in ["/s?q=%22x%22", "/a?x=1&"] {
+        assert!(
+            heads.iter().any(|head| head.starts_with(&format!("GET {path} "))),
+            "{path}: {heads:#?}"
+        );
+    }
+    for path in ["/s?q=%22x", "/a?x=1"] {
+        assert!(
+            !heads.iter().any(|head| head.starts_with(&format!("GET {path} "))),
+            "{path}: {heads:#?}"
+        );
+    }
+    assert_eq!(heads.len(), 4, "robots.txt, the page and its two URLs: {heads:#?}");
+}
+
 /// A link whose scheme is a typo of http or https cannot be opened by a visitor: it is reported
 /// as skipped with its own reason and never requested. Other schemes stay silently skipped.
 #[test]
