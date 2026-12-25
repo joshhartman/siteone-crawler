@@ -123,11 +123,26 @@ pub struct FoundUrl {
 
 impl FoundUrl {
     pub fn new(url: &str, source_url: &str, source: UrlSource) -> Self {
-        let normalized = normalize_url(url, source_url, source.is_html_attribute());
+        let text = if source.is_html_attribute() {
+            UrlText::HtmlAttribute
+        } else {
+            UrlText::Capture
+        };
         Self {
-            url: normalized,
+            url: normalize_url(url, source_url, text),
             source_url: source_url.to_string(),
             source,
+            offset: None,
+            text: None,
+        }
+    }
+
+    /// A `url()` read from CSS text (a stylesheet, a `<style>` element), which is taken as written.
+    pub fn from_css(url: &str, source_url: &str) -> Self {
+        Self {
+            url: normalize_url(url, source_url, UrlText::Css),
+            source_url: source_url.to_string(),
+            source: UrlSource::CssUrl,
             offset: None,
             text: None,
         }
@@ -170,18 +185,28 @@ pub fn decode_attribute_value(value: &str) -> Cow<'_, str> {
     Cow::Owned(decoded.unwrap_or(value).to_string())
 }
 
+/// What the text of a found URL is, which decides how it is read.
+enum UrlText {
+    /// The value of an HTML attribute, as written in the page: its character references are decoded.
+    HtmlAttribute,
+    /// A `url()` of CSS text, which has no character references: taken as written.
+    Css,
+    /// A capture from script or other text: only the ampersand is decoded, and stray quotes and a
+    /// trailing `&` are cut off.
+    Capture,
+}
+
 /// Normalize URL and remove strange characters/behavior.
 /// Remove unwanted http(s)://SAME_DOMAIN:SAME_OPTIONAL_PORT prefix when it matches the source URL.
-/// `html_attribute`: the URL is the value of an HTML attribute, as written in the page.
-fn normalize_url(url: &str, source_url: &str, html_attribute: bool) -> String {
+fn normalize_url(url: &str, source_url: &str, text: UrlText) -> String {
     // An HTML attribute URL may be surrounded by ASCII whitespace that is not part of it ("valid URL
     // potentially surrounded by spaces"): strip it first, or ` /x` would become `%20/x`.
     // Replace HTML entities: all of them in an HTML attribute (before the whitespace, which may
-    // be written as `&#32;`), elsewhere only the ampersand, as before
-    let url = if html_attribute {
-        decode_attribute_value(url)
-    } else {
-        Cow::Owned(url.replace("&#38;", "&").replace("&amp;", "&"))
+    // be written as `&#32;`), none in CSS text, in a capture only the ampersand, as before
+    let url = match text {
+        UrlText::HtmlAttribute => decode_attribute_value(url),
+        UrlText::Css => Cow::Borrowed(url),
+        UrlText::Capture => Cow::Owned(url.replace("&#38;", "&").replace("&amp;", "&")),
     };
     let url = url.trim_matches(|c: char| c.is_ascii_whitespace());
     // Replace escape sequences
@@ -189,8 +214,8 @@ fn normalize_url(url: &str, source_url: &str, html_attribute: bool) -> String {
 
     // A capture from script or other text may carry a quote, a tab or a space at either end and
     // a trailing `&`. The value of an HTML attribute is the URL as the browser reads it:
-    // `?q=&quot;x&quot;` is `?q="x"`.
-    if !html_attribute {
+    // `?q=&quot;x&quot;` is `?q="x"`, and so is a `url()` of CSS text.
+    if matches!(text, UrlText::Capture) {
         normalized = normalized.trim_start_matches(['"', '\'', '\t', ' ']).to_string();
         normalized = normalized.trim_end_matches(['&', '"', '\'', '\t', ' ']).to_string();
     }
@@ -291,6 +316,16 @@ mod tests {
             let found = FoundUrl::new("/caf&eacute;.png?a=1&amp;b=2&#38;c=3", "https://example.com/", source);
             assert_eq!(found.url, "/caf&eacute;.png?a=1&b=2&c=3", "{source:?}");
         }
+    }
+
+    #[test]
+    fn a_url_of_css_text_is_taken_as_written() {
+        let found = FoundUrl::from_css("/caf&eacute;.png?a=1&amp;b=2&", "https://example.com/");
+        assert_eq!(found.url, "/caf&eacute;.png?a=1&amp;b=2&");
+        assert_eq!(found.source, UrlSource::CssUrl);
+        // Whitespace around the URL is not part of it, and a space in it is sent as %20
+        let found = FoundUrl::from_css(" /a b.png ", "https://example.com/");
+        assert_eq!(found.url, "/a%20b.png");
     }
 
     #[test]

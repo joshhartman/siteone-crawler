@@ -9891,3 +9891,57 @@ var s = "<style>a{background:url(/in-script)}</style>";</script></head><body>
         .collect();
     assert_eq!(not_found, [format!("{}missing/pattern", server.url())]);
 }
+
+/// CSS has no character references: `&amp;` in a `url()` of a stylesheet or of a `<style>`
+/// element is five characters of the URL, which a browser sends as written.
+#[test]
+fn a_url_of_css_text_is_requested_as_written() {
+    let server = RecordingServer::start(vec![
+        Route {
+            path: "/",
+            headers: vec![("Content-Type", "text/html; charset=utf-8".to_string())],
+            body: br#"<html><head><title>Home</title><link rel="stylesheet" href="/style.css">
+<style>a{background:url(/b.png?x=1&amp;y=2)}</style></head><body>x</body></html>"#
+                .to_vec(),
+        },
+        Route {
+            path: "/style.css",
+            headers: vec![("Content-Type", "text/css".to_string())],
+            body: b"a{background:url(/c.png?x=1&amp;y=2)}".to_vec(),
+        },
+    ]);
+    let output = run_crawler(&[
+        NO_CONFIG_FILE,
+        &format!("--url={}", server.url()),
+        LOCAL_ANALYZERS,
+        "--http-cache-dir=",
+        "--output-html-report=",
+        "--output-json-file=",
+        "--output-text-file=",
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let heads = server.requests();
+    for path in ["/b.png?x=1&amp;y=2", "/c.png?x=1&amp;y=2"] {
+        assert!(
+            heads.iter().any(|head| head.starts_with(&format!("GET {path} "))),
+            "{path}: {heads:#?}"
+        );
+    }
+    for path in ["/b.png?x=1&y=2", "/c.png?x=1&y=2"] {
+        assert!(
+            !heads.iter().any(|head| head.starts_with(&format!("GET {path} "))),
+            "{path}: {heads:#?}"
+        );
+    }
+    assert_eq!(
+        heads.len(),
+        5,
+        "robots.txt, the page, the stylesheet and two images: {heads:#?}"
+    );
+}

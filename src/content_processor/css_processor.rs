@@ -117,10 +117,11 @@ impl CssProcessor {
 
     /// Adds the `url()` references of `css` to `found_urls`. In CSS (`every_url`: a stylesheet or
     /// the text of a `<style>` element) each one is a file the browser loads, unless it is inside a
-    /// comment or a string; one without an image, font or CSS extension counts as an image. In
-    /// other text (a whole HTML page, where the pattern also matches script and prose) only those
-    /// with such an extension are kept. `in_page` maps the offset of a URL in `css` to its offset
-    /// in the page; `None` means the URL is not taken from this text.
+    /// comment or a string; one without an image, font or CSS extension counts as an image, and
+    /// the URL is taken as written. In other text (a whole HTML page, where the pattern also
+    /// matches script and prose) only those with such an extension are kept, read as a capture
+    /// (`&amp;` is `&`, a stray quote or trailing `&` is cut off). `in_page` maps the offset of a
+    /// URL in `css` to its offset in the page; `None` means the URL is not taken from this text.
     fn add_css_urls(
         &self,
         found_urls: &mut FoundUrls,
@@ -173,7 +174,12 @@ impl CssProcessor {
                     // The URL starts after the whitespace of `url(" x ")`
                     let whitespace = m.as_str().len() - m.as_str().trim_ascii_start().len();
                     if let Some(offset) = in_page(m.start() + whitespace) {
-                        found_urls.add_url_with_details(url, offset, None, source_url, UrlSource::CssUrl);
+                        if every_url {
+                            // CSS has no character references: the URL is taken as written
+                            found_urls.add_css_url(url, offset, source_url);
+                        } else {
+                            found_urls.add_url_with_details(url, offset, None, source_url, UrlSource::CssUrl);
+                        }
                     }
                 }
             }
@@ -415,6 +421,27 @@ mod tests {
         assert_eq!(
             sorted_urls(processor.find_urls_for_content_type(html, ContentTypeId::Html, &page)),
             ["/img/live"]
+        );
+    }
+
+    #[test]
+    fn css_text_is_not_decoded() {
+        // CSS has no character references and a trailing `&` is part of the URL
+        let processor = CssProcessor::new(make_config());
+        let css =
+            "a{background:url(/a.png?x=1&amp;y=2)} b{background:url(/caf&eacute;.png)} c{background:url(/c?x=1&)}";
+        let source = ParsedUrl::parse("https://example.com/css/style.css", None);
+        assert_eq!(
+            sorted_urls(processor.find_urls_for_content_type(css, ContentTypeId::Stylesheet, &source)),
+            ["/a.png?x=1&amp;y=2", "/c?x=1&", "/caf&eacute;.png"]
+        );
+
+        // The same in a <style> element. A capture from script text keeps the legacy handling.
+        let html = format!("<style>{css}</style><script>el.style.background = \"url(/s.png?x=1&amp;y=2)\";</script>");
+        let page = ParsedUrl::parse("https://example.com/", None);
+        assert_eq!(
+            sorted_urls(processor.find_urls_for_content_type(&html, ContentTypeId::Html, &page)),
+            ["/a.png?x=1&amp;y=2", "/c?x=1&", "/caf&eacute;.png", "/s.png?x=1&y=2"]
         );
     }
 

@@ -47,10 +47,19 @@ impl FoundUrls {
         source_url: &str,
         source: UrlSource,
     ) {
+        self.add_with_details(FoundUrl::new(url, source_url, source), url, offset, text);
+    }
+
+    /// Like `add_url_with_details`, for a `url()` read from CSS text, which is taken as written.
+    pub fn add_css_url(&mut self, url: &str, offset: usize, source_url: &str) {
+        self.add_with_details(FoundUrl::from_css(url, source_url), url, offset, None);
+    }
+
+    /// Adds `found_url`, which was read from the text `url` at `offset`, unless it is invalid.
+    fn add_with_details(&mut self, found_url: FoundUrl, url: &str, offset: usize, text: Option<Box<str>>) {
         // Judged as normalized: in an HTML attribute `mailto&#58;x` is a mailto link
-        let found_url = FoundUrl::new(url, source_url, source);
         if is_url_valid_for_crawling(&found_url.url)
-            || (source != UrlSource::InlineScriptSrc && has_mistyped_http_scheme(&found_url.url))
+            || (found_url.source != UrlSource::InlineScriptSrc && has_mistyped_http_scheme(&found_url.url))
         {
             let offset = offset + (url.len() - url.trim_ascii_start().len());
             self.add_url(found_url.with_details(Some(offset), text));
