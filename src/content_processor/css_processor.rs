@@ -171,8 +171,9 @@ fn offset_as_written(after_reference: &[(usize, usize)], in_css: usize) -> usize
 
 /// Where the URL `found_url`, found at `found` in the CSS of a `style` attribute, is written in
 /// the attribute value `written` (`after_reference` as returned by `decode_style_attribute`).
-/// `None` when the offsets do not lead to a part of the value that decodes to this URL: what is
-/// replaced there would not be the URL, so it stays as written.
+/// `None` when the offsets do not lead to a part of the value that decodes to this URL, as
+/// `decode_style_attribute` decodes it: what is replaced there would not be the URL, so it stays
+/// as written.
 fn url_as_written(
     written: &str,
     after_reference: &[(usize, usize)],
@@ -182,11 +183,11 @@ fn url_as_written(
     let as_written = offset_as_written(after_reference, found.start)..offset_as_written(after_reference, found.end);
     // `get` is `None` out of the value, for an end before the start and inside a character
     let url = written.get(as_written.clone())?;
-    (decode_attribute_value(url) == found_url).then_some(as_written)
+    (decode_style_attribute(url).0 == found_url).then_some(as_written)
 }
 
-/// Where the URLs that the offline export rewrites stand in `text`, in order: those the crawl
-/// requests (`CssProcessor::add_css_urls`). In CSS (`is_css`: a stylesheet, the text of a
+/// Where the URLs that the offline export rewrites stand in `text`, in order, found as the crawl
+/// finds them (`CssProcessor::add_css_urls`). In CSS (`is_css`: a stylesheet, the text of a
 /// `<style>` element or the decoded value of a `style` attribute) that is the URL of every
 /// `url()` outside its comments and strings, in other text (a whole HTML page, where the pattern
 /// also matches script and prose) only one with an image, font or CSS extension. There a `url()`
@@ -271,8 +272,9 @@ impl CssProcessor {
     /// CSS extension counts as an image, and the URL is taken as written. In other text (a whole
     /// HTML page, where the pattern also matches script and prose) only those with such an
     /// extension are kept, read as a capture (`&amp;` is `&`, a stray quote or trailing `&` is cut
-    /// off). `of_a_page`: the CSS is that of a page, not a stylesheet. `in_page` maps the offset of
-    /// a URL in `css` to its offset in the page; `None` means the URL is not taken from this text.
+    /// off). `of_a_page`: the CSS is that of a page, not a stylesheet; there a URL without such an
+    /// extension that holds a backslash is left out. `in_page` maps the offset of a URL in `css`
+    /// to its offset in the page; `None` means the URL is not taken from this text.
     fn add_css_urls(
         &self,
         found_urls: &mut FoundUrls,
@@ -1451,6 +1453,11 @@ mod tests {
                 "<div style=\"a:\0&quot;\0&quot;;background:url(/img/n\u{e9}4.png?x=1&amp;y=2),url(/img/n\x005.png)\"></div>",
                 "<div style=\"a:\0&quot;\0&quot;;background:url(img/n\u{e9}4.a4c591bad0.png),url(img/n_5.png)\"></div>",
             ),
+            // A NUL and a reference inside one URL
+            (
+                "<div style=\"background:url(/img/b.png?x=1&amp;y=\x002)\"></div>",
+                "<div style=\"background:url(img/b.1a574f19fb.png)\"></div>",
+            ),
         ] {
             assert_eq!(offline(ContentTypeId::Html, page, written), exported, "{written:?}");
         }
@@ -1483,13 +1490,14 @@ mod tests {
         ] {
             assert_eq!(url_as_written(written, &wrong, &found, found_url), None, "{wrong:?}");
         }
-        // A URL with a NUL and a reference: the HTML parser reads the NUL as U+FFFD
+        // A URL with a NUL and a reference is still the URL: the NUL stays as written on both sides
         let written = "background:url(/img/a\0.png?x=1&amp;y=2)";
         let (css, after_reference) = decode_style_attribute(written);
         let found_url = "/img/a\0.png?x=1&y=2";
         let start = css.find(found_url).unwrap();
         let found = start..start + found_url.len();
-        assert_eq!(url_as_written(written, &after_reference, &found, found_url), None);
+        let as_written = url_as_written(written, &after_reference, &found, found_url).unwrap();
+        assert_eq!(&written[as_written], "/img/a\0.png?x=1&amp;y=2");
     }
 
     #[test]

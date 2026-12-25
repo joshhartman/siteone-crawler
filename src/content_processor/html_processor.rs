@@ -1181,7 +1181,8 @@ pub(crate) struct InlineCss {
 /// no CDATA section is not returned: it is read like script and other text, where `&amp;` and
 /// `&#38;` are `&`. Known limits: a `url()` without an image, font or CSS extension in it is not
 /// requested, and a `<style>` inside `<foreignObject>` counts as one in SVG here, although it is
-/// an HTML `<style>` for the browser.
+/// an HTML `<style>` for the browser. A `<style>` with a CDATA section is read as written as a
+/// whole, also a reference outside the section.
 pub(crate) fn inline_css(html: &str) -> Vec<InlineCss> {
     let mut css = Vec::new();
     let mut position = 0;
