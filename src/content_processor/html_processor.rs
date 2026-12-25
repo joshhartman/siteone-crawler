@@ -1263,7 +1263,7 @@ mod tests {
         assert!(result.is_some());
         // Should only find script, not href
         let found = result.unwrap();
-        for (_key, url) in found.get_urls() {
+        for url in found.get_urls().values() {
             assert_ne!(url.url, "/about");
         }
     }
@@ -1359,7 +1359,7 @@ mod tests {
         let html = r#"<html><body><img src="/images/dir with spaces/file with spaces.png?ver=1.0"></body></html>"#;
         let source = ParsedUrl::parse("https://example.com/", None);
         let found = processor.find_urls(html, &source).unwrap();
-        let urls: Vec<&str> = found.get_urls().iter().map(|(_, u)| u.url.as_str()).collect();
+        let urls: Vec<&str> = found.get_urls().values().map(|u| u.url.as_str()).collect();
         assert!(
             urls.iter()
                 .any(|u| u.contains("dir%20with%20spaces/file%20with%20spaces.png")),
@@ -1374,7 +1374,7 @@ mod tests {
         let html = r#"<html><body><a href="/pages/page two.html">Link</a></body></html>"#;
         let source = ParsedUrl::parse("https://example.com/", None);
         let found = processor.find_urls(html, &source).unwrap();
-        let urls: Vec<&str> = found.get_urls().iter().map(|(_, u)| u.url.as_str()).collect();
+        let urls: Vec<&str> = found.get_urls().values().map(|u| u.url.as_str()).collect();
         assert!(
             urls.iter().any(|u| u.contains("page%20two.html")),
             "a href with spaces in quoted attribute should be captured. Found: {:?}",
@@ -1388,7 +1388,7 @@ mod tests {
         let html = r#"<html><head><script src="/js/my script.js"></script></head></html>"#;
         let source = ParsedUrl::parse("https://example.com/", None);
         let found = processor.find_urls(html, &source).unwrap();
-        let urls: Vec<&str> = found.get_urls().iter().map(|(_, u)| u.url.as_str()).collect();
+        let urls: Vec<&str> = found.get_urls().values().map(|u| u.url.as_str()).collect();
         assert!(
             urls.iter().any(|u| u.contains("my%20script.js")),
             "script src with spaces in quoted attribute should be captured. Found: {:?}",
@@ -1402,7 +1402,7 @@ mod tests {
         let html = r#"<html><body><img src=logo.png></body></html>"#;
         let source = ParsedUrl::parse("https://example.com/", None);
         let found = processor.find_urls(html, &source).unwrap();
-        let urls: Vec<&str> = found.get_urls().iter().map(|(_, u)| u.url.as_str()).collect();
+        let urls: Vec<&str> = found.get_urls().values().map(|u| u.url.as_str()).collect();
         assert!(
             urls.iter().any(|u| u.contains("logo.png")),
             "unquoted img src should still be captured. Found: {:?}",
@@ -1416,7 +1416,7 @@ mod tests {
         let html = r#"<html><body><img src='/images/dir with spaces/another file.jpg'></body></html>"#;
         let source = ParsedUrl::parse("https://example.com/", None);
         let found = processor.find_urls(html, &source).unwrap();
-        let urls: Vec<&str> = found.get_urls().iter().map(|(_, u)| u.url.as_str()).collect();
+        let urls: Vec<&str> = found.get_urls().values().map(|u| u.url.as_str()).collect();
         assert!(
             urls.iter().any(|u| u.contains("another%20file.jpg")),
             "single-quoted img src with spaces should be captured. Found: {:?}",
@@ -1430,7 +1430,7 @@ mod tests {
         let html = r#"<html><body><a href=/about>About</a></body></html>"#;
         let source = ParsedUrl::parse("https://example.com/", None);
         let found = processor.find_urls(html, &source).unwrap();
-        let urls: Vec<&str> = found.get_urls().iter().map(|(_, u)| u.url.as_str()).collect();
+        let urls: Vec<&str> = found.get_urls().values().map(|u| u.url.as_str()).collect();
         assert!(
             urls.iter().any(|u| u.contains("/about")),
             "unquoted a href should still be captured. Found: {:?}",
@@ -1444,7 +1444,7 @@ mod tests {
         let html = r#"<html><head><script src=app.js></script></head></html>"#;
         let source = ParsedUrl::parse("https://example.com/", None);
         let found = processor.find_urls(html, &source).unwrap();
-        let urls: Vec<&str> = found.get_urls().iter().map(|(_, u)| u.url.as_str()).collect();
+        let urls: Vec<&str> = found.get_urls().values().map(|u| u.url.as_str()).collect();
         assert!(
             urls.iter().any(|u| u.contains("app.js")),
             "unquoted script src should still be captured. Found: {:?}",
@@ -1461,7 +1461,7 @@ mod tests {
         </body></html>"#;
         let source = ParsedUrl::parse("https://example.com/", None);
         let found = processor.find_urls(html, &source).unwrap();
-        let urls: Vec<&str> = found.get_urls().iter().map(|(_, u)| u.url.as_str()).collect();
+        let urls: Vec<&str> = found.get_urls().values().map(|u| u.url.as_str()).collect();
         assert!(
             urls.iter().any(|u| u.contains("my%20song.mp3")),
             "audio src with spaces should be captured. Found: {:?}",
@@ -1484,7 +1484,7 @@ mod tests {
         </body></html>"#;
         let source = ParsedUrl::parse("https://example.com/", None);
         let found = processor.find_urls(html, &source).unwrap();
-        let urls: Vec<&str> = found.get_urls().iter().map(|(_, u)| u.url.as_str()).collect();
+        let urls: Vec<&str> = found.get_urls().values().map(|u| u.url.as_str()).collect();
         assert!(
             urls.iter().any(|u| u.contains("path%20with%20spaces/photo.jpg")),
             "double-quoted with spaces should work. Found: {:?}",
@@ -1511,7 +1511,7 @@ mod tests {
         let html = r#"<!-- <a href="/commented">x</a> --> <a href="/real">y</a>"#;
         let source = ParsedUrl::parse("https://example.com/", None);
         let found = processor.find_urls(html, &source).unwrap();
-        let urls: Vec<&str> = found.get_urls().iter().map(|(_, u)| u.url.as_str()).collect();
+        let urls: Vec<&str> = found.get_urls().values().map(|u| u.url.as_str()).collect();
         assert!(
             urls.iter().any(|u| u.contains("/real")),
             "non-commented link should be captured. Found: {:?}",
@@ -1653,7 +1653,7 @@ mod tests {
         let html = r#"<!-- <a href="/commented">x</a> --> <a href="/real">y</a>"#;
         let source = ParsedUrl::parse("https://example.com/", None);
         let found = processor.find_urls(html, &source).unwrap();
-        let urls: Vec<&str> = found.get_urls().iter().map(|(_, u)| u.url.as_str()).collect();
+        let urls: Vec<&str> = found.get_urls().values().map(|u| u.url.as_str()).collect();
         assert!(
             urls.iter().any(|u| u.contains("/real")),
             "non-commented link should be captured. Found: {:?}",
@@ -1672,7 +1672,7 @@ mod tests {
         let html = r##"<html><body><a href="#section">Section</a><a href="/real-page">Real</a></body></html>"##;
         let source = ParsedUrl::parse("https://example.com/", None);
         let found = processor.find_urls(html, &source).unwrap();
-        let urls: Vec<&str> = found.get_urls().iter().map(|(_, u)| u.url.as_str()).collect();
+        let urls: Vec<&str> = found.get_urls().values().map(|u| u.url.as_str()).collect();
         assert!(
             !urls.iter().any(|u| u == &"#section"),
             "fragment-only links should still be skipped. Found: {:?}",

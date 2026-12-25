@@ -931,7 +931,8 @@ mod tests {
 
     #[test]
     fn servers_limited_to_p384_p521_or_rsa_pss_still_reveal_weak_suites() {
-        let servers: [(&str, fn(&SeenClientHello) -> bool); 3] = [
+        type Negotiates = fn(&SeenClientHello) -> bool;
+        let servers: [(&str, Negotiates); 3] = [
             ("P-384 only", |hello| hello.list(0x000a).contains(&0x0018)),
             ("P-521 only", |hello| hello.list(0x000a).contains(&0x0019)),
             ("RSA-PSS only", |hello| hello.list(0x000d).contains(&0x0804)),

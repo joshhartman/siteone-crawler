@@ -476,6 +476,39 @@ impl CacheStatWithDomain {
     }
 }
 
+struct CacheStatWithDomainAndType {
+    domain: String,
+    content_type: String,
+    cache_type: String,
+    stat: CacheStat,
+}
+
+impl CacheStatWithDomainAndType {
+    fn to_row(&self) -> HashMap<String, String> {
+        let mut row = HashMap::new();
+        row.insert("domain".to_string(), self.domain.clone());
+        row.insert("contentType".to_string(), self.content_type.clone());
+        row.insert("cacheType".to_string(), self.cache_type.clone());
+        row.insert("count".to_string(), self.stat.count.to_string());
+        row.insert(
+            "avgLifetime".to_string(),
+            self.stat
+                .avg_lifetime
+                .map(|v| format!("{}", v as i64))
+                .unwrap_or_default(),
+        );
+        row.insert(
+            "minLifetime".to_string(),
+            self.stat.min_lifetime.map(|v| v.to_string()).unwrap_or_default(),
+        );
+        row.insert(
+            "maxLifetime".to_string(),
+            self.stat.max_lifetime.map(|v| v.to_string()).unwrap_or_default(),
+        );
+        row
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -526,38 +559,5 @@ mod tests {
             classify_static_cache(CACHE_TYPE_HAS_NO_CACHE, Some(99_999_999)),
             CacheClass::ShortOrRevalidate
         );
-    }
-}
-
-struct CacheStatWithDomainAndType {
-    domain: String,
-    content_type: String,
-    cache_type: String,
-    stat: CacheStat,
-}
-
-impl CacheStatWithDomainAndType {
-    fn to_row(&self) -> HashMap<String, String> {
-        let mut row = HashMap::new();
-        row.insert("domain".to_string(), self.domain.clone());
-        row.insert("contentType".to_string(), self.content_type.clone());
-        row.insert("cacheType".to_string(), self.cache_type.clone());
-        row.insert("count".to_string(), self.stat.count.to_string());
-        row.insert(
-            "avgLifetime".to_string(),
-            self.stat
-                .avg_lifetime
-                .map(|v| format!("{}", v as i64))
-                .unwrap_or_default(),
-        );
-        row.insert(
-            "minLifetime".to_string(),
-            self.stat.min_lifetime.map(|v| v.to_string()).unwrap_or_default(),
-        );
-        row.insert(
-            "maxLifetime".to_string(),
-            self.stat.max_lifetime.map(|v| v.to_string()).unwrap_or_default(),
-        );
-        row
     }
 }

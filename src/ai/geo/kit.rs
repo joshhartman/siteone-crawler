@@ -1931,7 +1931,7 @@ mod tests {
                 id(blocks, "Hypotéka | od 4,59 % ročně.")
             )
         });
-        let md = entity_drafts_md(&ReportLocale::new("en"), &[analysis.clone()]);
+        let md = entity_drafts_md(&ReportLocale::new("en"), std::slice::from_ref(&analysis));
         assert!(md.starts_with("# Entity drafts — NOT for deployment"));
         assert!(md.contains("### Service"));
         assert!(md.contains("| name | Hypotéka | B2: Hypotéka \\| od 4,59 % ročně. |"));

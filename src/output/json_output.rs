@@ -556,7 +556,7 @@ mod tests {
         output.add_ci_gate_result(&make_pass_result());
         let json = parse_json(&output);
         let ci_gate = json.get("ciGate").unwrap();
-        assert_eq!(ci_gate.get("passed").unwrap().as_bool().unwrap(), true);
+        assert!(ci_gate.get("passed").unwrap().as_bool().unwrap());
         assert_eq!(ci_gate.get("exitCode").unwrap().as_i64().unwrap(), 0);
     }
 
@@ -566,7 +566,7 @@ mod tests {
         output.add_ci_gate_result(&make_fail_result());
         let json = parse_json(&output);
         let ci_gate = json.get("ciGate").unwrap();
-        assert_eq!(ci_gate.get("passed").unwrap().as_bool().unwrap(), false);
+        assert!(!ci_gate.get("passed").unwrap().as_bool().unwrap());
         assert_eq!(ci_gate.get("exitCode").unwrap().as_i64().unwrap(), 10);
     }
 

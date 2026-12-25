@@ -97,7 +97,7 @@ mod tests {
         let b = ContextBudget::new(30_000, 32_000);
         // scale ~= 0.234 → 150*0.234 ~= 35 KB site summary, well above the 16 KB floor.
         let ss = b.site_summary_input();
-        assert!(ss < 60 * 1024 && ss >= 16 * 1024, "got {ss}");
+        assert!((16 * 1024..60 * 1024).contains(&ss), "got {ss}");
         // out tokens clamped down to <= ctx/4.
         assert!(b.out_tokens() <= 7_500);
         // describe floor (3 KB): 12*0.234 ~= 2.8 KB → floored to 3 KB.

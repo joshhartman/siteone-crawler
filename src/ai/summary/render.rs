@@ -415,6 +415,44 @@ fn esc(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+const STYLE: &str = concat!(
+    "<style>\n",
+    ".ai-box{margin-bottom:24px;padding:20px;border-radius:12px;background:#F3F4F6;}\n",
+    ".ai-head{display:flex;align-items:center;gap:12px;margin-bottom:12px;}\n",
+    ".ai-title{margin:0;font-size:18px;color:#111827;}\n",
+    ".ai-grade{color:#fff;font-weight:bold;border-radius:6px;padding:2px 10px;font-size:14px;}\n",
+    ".ai-overall{margin:0 0 14px;color:#374151;line-height:1.5;}\n",
+    ".ai-chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px;align-items:center;}\n",
+    ".ai-chips-hint{font-size:12px;color:#6B7280;margin-right:2px;}\n",
+    ".ai-chip{display:inline-flex;align-items:center;gap:6px;background:#E5E7EB;border-radius:14px;padding:3px 4px 3px 10px;font-size:12px;color:#374151;cursor:pointer;user-select:none;transition:opacity .12s;}\n",
+    ".ai-chip-grade{color:#fff;font-weight:bold;border-radius:10px;padding:1px 8px;}\n",
+    ".ai-fl{position:absolute;width:0;height:0;opacity:0;pointer-events:none;}\n",
+    ".ai-chip:has(.ai-fl:not(:checked)){opacity:0.4;}\n",
+    ".ai-box:has(#ai-f-security:not(:checked)) .ai-rec[data-area=\"security\"]{display:none;}\n",
+    ".ai-box:has(#ai-f-accessibility:not(:checked)) .ai-rec[data-area=\"accessibility\"]{display:none;}\n",
+    ".ai-box:has(#ai-f-seo:not(:checked)) .ai-rec[data-area=\"seo\"]{display:none;}\n",
+    ".ai-box:has(#ai-f-performance:not(:checked)) .ai-rec[data-area=\"performance\"]{display:none;}\n",
+    ".ai-box:has(#ai-f-infrastructure:not(:checked)) .ai-rec[data-area=\"infrastructure\"]{display:none;}\n",
+    ".ai-recs{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:10px;}\n",
+    ".ai-rec{background:#fff;border-left:4px solid #9ca3af;border-radius:8px;padding:10px 12px;}\n",
+    ".ai-rec-h{display:flex;align-items:baseline;gap:8px;}\n",
+    ".ai-rec-icon{flex-shrink:0;}\n",
+    ".ai-rec-title{font-weight:600;color:#111827;flex:1;}\n",
+    ".ai-rec-area{font-size:11px;text-transform:uppercase;letter-spacing:.03em;color:#6B7280;background:#F3F4F6;border-radius:4px;padding:1px 6px;}\n",
+    ".ai-rec-body{margin-top:6px;color:#374151;font-size:14px;line-height:1.45;}\n",
+    ".ai-rec-meta{margin-top:5px;color:#6B7280;font-size:12px;}\n",
+    ".ai-note{margin:14px 0 0;font-size:12px;color:#9CA3AF;}\n",
+    "html:has(.theme-switch__input:checked) .ai-box{background:#1F2937;}\n",
+    "html:has(.theme-switch__input:checked) .ai-title{color:#F9FAFB;}\n",
+    "html:has(.theme-switch__input:checked) .ai-overall{color:#D1D5DB;}\n",
+    "html:has(.theme-switch__input:checked) .ai-chip{background:#374151;color:#D1D5DB;}\n",
+    "html:has(.theme-switch__input:checked) .ai-rec{background:#111827;}\n",
+    "html:has(.theme-switch__input:checked) .ai-rec-title{color:#F9FAFB;}\n",
+    "html:has(.theme-switch__input:checked) .ai-rec-area{background:#374151;color:#9CA3AF;}\n",
+    "html:has(.theme-switch__input:checked) .ai-rec-body{color:#D1D5DB;}\n",
+    "</style>\n",
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -579,41 +617,3 @@ mod tests {
         assert_ne!(xss, csp);
     }
 }
-
-const STYLE: &str = concat!(
-    "<style>\n",
-    ".ai-box{margin-bottom:24px;padding:20px;border-radius:12px;background:#F3F4F6;}\n",
-    ".ai-head{display:flex;align-items:center;gap:12px;margin-bottom:12px;}\n",
-    ".ai-title{margin:0;font-size:18px;color:#111827;}\n",
-    ".ai-grade{color:#fff;font-weight:bold;border-radius:6px;padding:2px 10px;font-size:14px;}\n",
-    ".ai-overall{margin:0 0 14px;color:#374151;line-height:1.5;}\n",
-    ".ai-chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px;align-items:center;}\n",
-    ".ai-chips-hint{font-size:12px;color:#6B7280;margin-right:2px;}\n",
-    ".ai-chip{display:inline-flex;align-items:center;gap:6px;background:#E5E7EB;border-radius:14px;padding:3px 4px 3px 10px;font-size:12px;color:#374151;cursor:pointer;user-select:none;transition:opacity .12s;}\n",
-    ".ai-chip-grade{color:#fff;font-weight:bold;border-radius:10px;padding:1px 8px;}\n",
-    ".ai-fl{position:absolute;width:0;height:0;opacity:0;pointer-events:none;}\n",
-    ".ai-chip:has(.ai-fl:not(:checked)){opacity:0.4;}\n",
-    ".ai-box:has(#ai-f-security:not(:checked)) .ai-rec[data-area=\"security\"]{display:none;}\n",
-    ".ai-box:has(#ai-f-accessibility:not(:checked)) .ai-rec[data-area=\"accessibility\"]{display:none;}\n",
-    ".ai-box:has(#ai-f-seo:not(:checked)) .ai-rec[data-area=\"seo\"]{display:none;}\n",
-    ".ai-box:has(#ai-f-performance:not(:checked)) .ai-rec[data-area=\"performance\"]{display:none;}\n",
-    ".ai-box:has(#ai-f-infrastructure:not(:checked)) .ai-rec[data-area=\"infrastructure\"]{display:none;}\n",
-    ".ai-recs{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:10px;}\n",
-    ".ai-rec{background:#fff;border-left:4px solid #9ca3af;border-radius:8px;padding:10px 12px;}\n",
-    ".ai-rec-h{display:flex;align-items:baseline;gap:8px;}\n",
-    ".ai-rec-icon{flex-shrink:0;}\n",
-    ".ai-rec-title{font-weight:600;color:#111827;flex:1;}\n",
-    ".ai-rec-area{font-size:11px;text-transform:uppercase;letter-spacing:.03em;color:#6B7280;background:#F3F4F6;border-radius:4px;padding:1px 6px;}\n",
-    ".ai-rec-body{margin-top:6px;color:#374151;font-size:14px;line-height:1.45;}\n",
-    ".ai-rec-meta{margin-top:5px;color:#6B7280;font-size:12px;}\n",
-    ".ai-note{margin:14px 0 0;font-size:12px;color:#9CA3AF;}\n",
-    "html:has(.theme-switch__input:checked) .ai-box{background:#1F2937;}\n",
-    "html:has(.theme-switch__input:checked) .ai-title{color:#F9FAFB;}\n",
-    "html:has(.theme-switch__input:checked) .ai-overall{color:#D1D5DB;}\n",
-    "html:has(.theme-switch__input:checked) .ai-chip{background:#374151;color:#D1D5DB;}\n",
-    "html:has(.theme-switch__input:checked) .ai-rec{background:#111827;}\n",
-    "html:has(.theme-switch__input:checked) .ai-rec-title{color:#F9FAFB;}\n",
-    "html:has(.theme-switch__input:checked) .ai-rec-area{background:#374151;color:#9CA3AF;}\n",
-    "html:has(.theme-switch__input:checked) .ai-rec-body{color:#D1D5DB;}\n",
-    "</style>\n",
-);

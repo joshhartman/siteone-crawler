@@ -1283,9 +1283,11 @@ mod tests {
             ),
             FieldSpec::new("quality", FieldType::Score),
         ];
-        let mut site = SiteMeta::default();
-        site.host = "example.com".into();
-        site.url = "https://example.com/".into();
+        let site = SiteMeta {
+            host: "example.com".into(),
+            url: "https://example.com/".into(),
+            ..Default::default()
+        };
         let mut m = AiReportModel::new("ia", "Information Architecture Inventory", site, schema, "treemap");
         let mut cells = BTreeMap::new();
         cells.insert("title".to_string(), ReportCell::Str("Hello <World>".into()));

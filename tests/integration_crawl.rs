@@ -82,11 +82,7 @@ fn crawl_siteone_content_type_counts() {
     let count_200 = status_counts.get("200").and_then(|v| v.as_i64()).unwrap_or(0);
     let count_404 = status_counts.get("404").and_then(|v| v.as_i64()).unwrap_or(0);
     assert!(count_200 > 60, "Expected >60 successful URLs, got {}", count_200);
-    assert!(
-        count_404 >= 0 && count_404 <= 10,
-        "Expected 0-10 404s, got {}",
-        count_404
-    );
+    assert!((0..=10).contains(&count_404), "Expected 0-10 404s, got {}", count_404);
 
     // Quality score should be reasonable
     let overall_score = json["qualityScores"]["overall"]["score"]
@@ -4799,7 +4795,8 @@ fn ai_answers_never_carry_the_configured_key() {
     });
     let extract = serde_json::json!({"summary": format!("Provider note {KEY}")});
     // Where each answer is published: (a part of the file name, its end).
-    let cases: [(&str, String, &[&str], &[(&str, &str)]); 2] = [
+    type Published<'a> = &'a [(&'a str, &'a str)];
+    let cases: [(&str, String, &[&str], Published<'_>); 2] = [
         (
             "seo",
             seo.to_string(),

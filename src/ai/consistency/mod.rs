@@ -1632,7 +1632,7 @@ mod tests {
         let phones = vec![item("Alfa", 0), item("Beta", 1), item("Gama", 2), item("Delta", 3)];
         let emails = vec![item("Info", 4), item("Podpora", 5)];
         let fees = vec![item("Poplatek", 6)];
-        let log: Arc<Mutex<Vec<(AttributeKey, usize, &'static str)>>> = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::new(Mutex::new(Vec::<(AttributeKey, usize, &'static str)>::new()));
         let ask = {
             let log = log.clone();
             move |key: AttributeKey, level: usize, items: Vec<LabelItem>| {
