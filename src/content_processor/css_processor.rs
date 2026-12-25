@@ -19,7 +19,10 @@ use crate::engine::parsed_url::ParsedUrl;
 use crate::types::ContentTypeId;
 use crate::utils;
 
-static RE_CSS_URL: Lazy<Regex> = Lazy::new(|| Regex::new(r#"(?im)url\s*\(\s*["']?([^"')]+)["']?\s*\)"#).unwrap());
+/// A `url()` the crawl reads: group 1 is the URL. Inside the parentheses only ASCII whitespace is
+/// whitespace (CSS syntax): a non-breaking space after `url(` is the start of the URL.
+static RE_CSS_URL: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r#"(?im)url\s*\([ \t\n\r\x0C]*["']?([^"')]+)["']?[ \t\n\r\x0C]*\)"#).unwrap());
 
 static RE_IS_IMAGE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)\.(jpg|jpeg|png|gif|webp|avif|svg|ico|tif|bmp)(\?.*|#.*)?$").unwrap());
@@ -31,11 +34,11 @@ static RE_IS_CSS: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)\.css(\?.*|#.*)?$"
 /// A `url()` the offline export rewrites: group 2 is the URL, groups 1 and 3 are what stands
 /// before and after it. ASCII whitespace may stand between the parenthesis and the quote or an
 /// unquoted URL (CSS syntax); inside the quotes it is part of the string, and the URL parser
-/// strips it from both ends. It is not `\s`, which would take a non-breaking space of the URL
-/// for whitespace.
+/// strips it from both ends. It is not `\s`: a non-breaking space is part of the URL, as it is
+/// for the crawl (`RE_CSS_URL`).
 static RE_CSS_URL_OFFLINE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
-        r#"(?i)(url\([ \t\n\r\x0C]*['"]?[ \t\n\r\x0C]*)((?:[^'")\s]|\([^)]*\))+)([ \t\n\r\x0C]*['"]?[ \t\n\r\x0C]*\))"#,
+        r#"(?i)(url\([ \t\n\r\x0C]*['"]?[ \t\n\r\x0C]*)((?:[^'") \t\n\r\x0C]|\([^)]*\))+)([ \t\n\r\x0C]*['"]?[ \t\n\r\x0C]*\))"#,
     )
     .unwrap()
 });
@@ -787,6 +790,44 @@ mod tests {
     }
 
     #[test]
+    fn only_ascii_whitespace_around_a_css_url_is_not_part_of_it() {
+        // A non-breaking space is no whitespace of CSS: a browser requests `/%C2%A0/img/a.png`,
+        // which is another file than `/img/a.png`. After a closing quote it makes the `url()`
+        // invalid.
+        let processor = CssProcessor::new(make_config());
+        let css = "a{background:url(\u{a0}/img/a.png)} b{background:url(\u{2003}/img/b.png)} \
+                   c{background:url(/img/c.png\u{a0})} d{background:url(\"\u{a0}/img/d.png\")} \
+                   e{background:url(\"/img/e.png\"\u{a0})} f{background:url( \t/img/f.png\r\n)}";
+        let urls = [
+            "/img/c.png\u{a0}",
+            "/img/f.png",
+            "\u{a0}/img/a.png",
+            "\u{a0}/img/d.png",
+            "\u{2003}/img/b.png",
+        ];
+        let source = ParsedUrl::parse("https://example.com/css/style.css", None);
+        let found = processor.find_urls_for_content_type(css, ContentTypeId::Stylesheet, &source);
+        let offset = found
+            .as_ref()
+            .and_then(|found| found.get_urls().values().find(|u| u.url == urls[2])?.offset);
+        assert_eq!(offset, css.find('\u{a0}'), "the URL starts at its non-breaking space");
+        assert_eq!(sorted_urls(found), urls);
+
+        // The same in a <style> element and in a style attribute, also written as a reference
+        let page = ParsedUrl::parse("https://example.com/", None);
+        let html = format!("<style>{css}</style>");
+        assert_eq!(
+            sorted_urls(processor.find_urls_for_content_type(&html, ContentTypeId::Html, &page)),
+            urls
+        );
+        let html = "<div style=\"background:url(&nbsp;/img/a.png),url(&emsp;/img/b.png),url(\u{a0}/img/c.png)\"></div>";
+        assert_eq!(
+            sorted_urls(processor.find_urls_for_content_type(html, ContentTypeId::Html, &page)),
+            ["\u{a0}/img/a.png", "\u{a0}/img/c.png", "\u{2003}/img/b.png"]
+        );
+    }
+
+    #[test]
     fn css_urls_surrounded_by_whitespace_are_found_without_it() {
         let processor = CssProcessor::new(make_config());
         let css = r#"a { background: url( /img/a.png ); } b { background: url(" /img/b.png "); }
@@ -979,7 +1020,7 @@ mod tests {
     #[test]
     fn a_url_written_with_whitespace_is_rewritten_for_offline() {
         // Only the URL is replaced: the whitespace, the quotes and the case of `url(` stay. A
-        // non-breaking space is not whitespace of CSS.
+        // non-breaking space is not whitespace of CSS: it is part of the URL.
         let css = "a{background:url( \"/img/a.png\" )} b{background:url(\" /img/b.png\")} \
                    c{background:url('/img/c.png ')} d{background:url( /img/d.png )} e{background:url(/img/e.png)} \
                    f{background:url(data:image/png;base64,AAAA)} g{fill:url( #frag )} \
@@ -989,7 +1030,7 @@ mod tests {
             "a{background:url( \"../img/a.png\" )} b{background:url(\" ../img/b.png\")} \
              c{background:url('../img/c.png ')} d{background:url( ../img/d.png )} e{background:url(../img/e.png)} \
              f{background:url(data:image/png;base64,AAAA)} g{fill:url( #frag )} \
-             h{background:url(\"\u{a0}/img/h.png\")} i{background:URL(\n\t'../img/i.png'\r\n)}"
+             h{background:url(\"_/img/h.png\")} i{background:URL(\n\t'../img/i.png'\r\n)}"
         );
 
         let html = "<html><head><style>a{background:url( \"/img/a.png\" )}</style></head>\
@@ -998,6 +1039,18 @@ mod tests {
             offline(ContentTypeId::Html, "https://example.com/", html),
             "<html><head><style>a{background:url( \"img/a.png\" )}</style></head>\
              <body><div style=\"background:url( img/b.png )\"></div></body></html>"
+        );
+    }
+
+    #[test]
+    fn a_url_that_starts_with_a_non_breaking_space_is_rewritten_as_a_whole_for_offline() {
+        // The crawl requests `/dir/%C2%A0/img/a.png`, and the export links the file stored for it
+        let html = "<style>a{background:url(\u{a0}/img/a.png)}</style>\
+                    <div style=\"background:url(&nbsp;/img/b.png),url( \u{a0}/img/c.png )\"></div>";
+        assert_eq!(
+            offline(ContentTypeId::Html, "https://example.com/dir/page.html", html),
+            "<style>a{background:url(_/img/a.png)}</style>\
+             <div style=\"background:url(_/img/b.png),url( _/img/c.png )\"></div>"
         );
     }
 

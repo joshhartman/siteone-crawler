@@ -4457,6 +4457,96 @@ h3{fill:url(#gradient)}</style></head>
     );
 }
 
+/// Only ASCII whitespace is whitespace of CSS. A non-breaking space after `url(`, written as the
+/// character or as `&nbsp;` in a style attribute, is the start of the URL: a browser requests
+/// `/%C2%A0/img/a.png`, another file than `/img/a.png`. The crawl requests the same, and the
+/// offline export links the file it stored for it.
+#[test]
+fn a_css_url_that_starts_with_a_non_breaking_space_is_requested_with_it() {
+    let tmp = TempDir::new("offline-css-nbsp");
+    let image = |path: &'static str| Route {
+        path,
+        headers: vec![("Content-Type", "image/png".to_string())],
+        body: PNG_1X1.to_vec(),
+    };
+    let server = RecordingServer::start(vec![
+        Route {
+            path: "/",
+            headers: vec![("Content-Type", "text/html; charset=utf-8".to_string())],
+            body: "<html><head><title>Home</title><link rel=\"stylesheet\" href=\"/css/style.css\">\n\
+                   <style>h1{background:url(\u{a0}/img/style.png)}</style></head>\n\
+                   <body><h1>Home</h1><div style=\"background:url(&nbsp;/img/attr.png)\"></div></body></html>"
+                .as_bytes()
+                .to_vec(),
+        },
+        Route {
+            path: "/css/style.css",
+            headers: vec![("Content-Type", "text/css".to_string())],
+            body: "body{background:url(\u{a0}/img/sheet.png)}".as_bytes().to_vec(),
+        },
+        image("/%C2%A0/img/style.png"),
+        image("/%C2%A0/img/attr.png"),
+        image("/css/%C2%A0/img/sheet.png"),
+        // The files of the URLs without the non-breaking space: not what the page refers to
+        image("/img/style.png"),
+        image("/img/attr.png"),
+        image("/img/sheet.png"),
+    ]);
+    let export = tmp.path.join("export");
+
+    let output = run_crawler(&[
+        NO_CONFIG_FILE,
+        &format!("--url={}", server.url()),
+        LOCAL_ANALYZERS,
+        "--http-cache-dir=",
+        &format!("--offline-export-dir={}", export.display()),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let heads = server.requests();
+    let mut images: Vec<&str> = heads
+        .iter()
+        .filter_map(|head| head.split_whitespace().nth(1))
+        .filter(|target| target.ends_with(".png"))
+        .collect();
+    images.sort();
+    assert_eq!(
+        images,
+        [
+            "/%C2%A0/img/attr.png",
+            "/%C2%A0/img/style.png",
+            "/css/%C2%A0/img/sheet.png"
+        ],
+        "{heads:#?}"
+    );
+
+    let url_targets = |text: &str| -> Vec<String> {
+        regex::Regex::new(r"url\(([^)]+)\)")
+            .unwrap()
+            .captures_iter(text)
+            .map(|caps| caps[1].to_string())
+            .collect()
+    };
+    let css = std::fs::read_to_string(export.join("css/style.css")).expect("css/style.css");
+    let index = std::fs::read_to_string(export.join("index.html")).expect("index.html");
+    let in_stylesheet: Vec<String> = url_targets(&css).iter().map(|link| format!("css/{link}")).collect();
+    let in_page = url_targets(&index);
+    assert_eq!(in_stylesheet.len(), 1, "{css}");
+    assert_eq!(in_page.len(), 2, "{index}");
+    for link in in_stylesheet.iter().chain(&in_page) {
+        assert_eq!(
+            std::fs::read(export.join(link)).ok().as_deref(),
+            Some(&PNG_1X1[..]),
+            "{link} in {css} and {index}"
+        );
+    }
+}
+
 /// A `url()` inside a CSS comment or a CSS string is not a file: the crawl does not request it,
 /// and the offline export leaves it as written in a stylesheet, in a `<style>` element and in a
 /// style attribute. The `url()` after it leads to the stored file.
