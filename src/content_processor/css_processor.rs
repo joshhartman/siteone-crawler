@@ -132,13 +132,17 @@ fn is_namespace_statement(css: &str, before: &[Range<usize>], at: usize) -> bool
 /// HTML parser decodes an attribute value, and where the text after each reference starts, in the
 /// CSS and in `raw`. A reference starts at `&` and ends before the next one, so `raw` is decoded
 /// piece by piece, and the text of a piece after its reference is the unchanged end of the piece.
-/// A piece also starts at each `\r`: the parser would turn CR LF into LF, and a line break kept
-/// as written keeps the offsets after it right.
+/// A piece also starts at each `\r` and at each NUL: the parser would turn CR LF into LF and a
+/// NUL into U+FFFD, and both kept as written keep the offsets after them right.
 fn decode_style_attribute(raw: &str) -> (String, Vec<(usize, usize)>) {
     let mut css = String::with_capacity(raw.len());
     let mut after_reference = Vec::new();
     let mut start = 0;
-    for end in raw.match_indices(['&', '\r']).map(|(at, _)| at).chain([raw.len()]) {
+    for end in raw
+        .match_indices(['&', '\r', '\0'])
+        .map(|(at, _)| at)
+        .chain([raw.len()])
+    {
         let piece = &raw[start..end];
         let decoded = decode_attribute_value(piece);
         let mut tail = (piece.bytes().rev().zip(decoded.bytes().rev()))
@@ -163,6 +167,22 @@ fn offset_as_written(after_reference: &[(usize, usize)], in_css: usize) -> usize
     pieces_before
         .checked_sub(1)
         .map_or(in_css, |i| after_reference[i].1 + (in_css - after_reference[i].0))
+}
+
+/// Where the URL `found_url`, found at `found` in the CSS of a `style` attribute, is written in
+/// the attribute value `written` (`after_reference` as returned by `decode_style_attribute`).
+/// `None` when the offsets do not lead to a part of the value that decodes to this URL: what is
+/// replaced there would not be the URL, so it stays as written.
+fn url_as_written(
+    written: &str,
+    after_reference: &[(usize, usize)],
+    found: &Range<usize>,
+    found_url: &str,
+) -> Option<Range<usize>> {
+    let as_written = offset_as_written(after_reference, found.start)..offset_as_written(after_reference, found.end);
+    // `get` is `None` out of the value, for an end before the start and inside a character
+    let url = written.get(as_written.clone())?;
+    (decode_attribute_value(url) == found_url).then_some(as_written)
 }
 
 /// Where the URLs that the offline export rewrites stand in `text`, in order: those the crawl
@@ -422,12 +442,14 @@ impl ContentProcessor for CssProcessor {
                     if relative_url == found_url {
                         continue;
                     }
+                    let Some(as_written) = url_as_written(written, after_reference, &found, found_url) else {
+                        continue;
+                    };
                     relative_url = relative_url
                         .replace('&', "&amp;")
                         .replace('"', "&quot;")
                         .replace('\'', "&#39;");
-                    let as_written = |in_css| offset_as_written(after_reference, in_css);
-                    found = as_written(found.start)..as_written(found.end);
+                    found = as_written;
                 }
                 let in_page = part.range.start + found.start..part.range.start + found.end;
                 urls.push((in_page, relative_url));
@@ -722,6 +744,23 @@ mod tests {
             decode_attribute_value(raw)
         );
         assert!(decode_style_attribute(raw).0.contains("\r\n"));
+        // And a NUL stays a NUL, where the HTML parser gives U+FFFD: a piece is decoded without
+        // it, so that only the reference at its start changes
+        for raw in [
+            "x:&quot;&quot;;background:url(/a.png)\0",
+            "a:&amp;\0\0 url(/a.png?x=1&amp;y=2\0)\0&lt;",
+            "\0&amp;\0",
+        ] {
+            assert_eq!(
+                decode_style_attribute(raw).0.replace('\0', "\u{FFFD}"),
+                decode_attribute_value(raw),
+                "{raw:?}"
+            );
+            assert_eq!(
+                decode_style_attribute(raw).0.matches('\0').count(),
+                raw.matches('\0').count()
+            );
+        }
     }
 
     #[test]
@@ -736,7 +775,10 @@ mod tests {
             // A reference whose character is also its own last character
             "<div style=\"content:&quot;x&quot;;background:url(&#59;g.png)\"></div>\r\n",
             "<div style=\"background:url(/bg.jpg)\"></div>\r\n",
-            "<div style='background:url( \"/h.png?x=1&amp;y=2\" ),url(/i.png)'></div>",
+            "<div style='background:url( \"/h.png?x=1&amp;y=2\" ),url(/i.png)'></div>\r\n",
+            // A NUL, which the HTML parser turns into U+FFFD, after the URL and before it
+            "<div style=\"font-family:&quot;A&quot;;background:url(/j.png)\0\"></div>\r\n",
+            "<div style=\"a:&amp;\0\0\0 url(/k.png)\0;b:&quot;\0&quot;\"></div>",
         );
         let page = ParsedUrl::parse("https://example.com/", None);
         let found = processor
@@ -752,11 +794,13 @@ mod tests {
             ("/bg.jpg", "/bg.jpg"),
             ("/h.png?x=1&y=2", "/h.png"),
             ("/i.png", "/i.png"),
+            ("/j.png", "/j.png"),
+            ("/k.png", "/k.png"),
         ] {
             let found_url = found.get_urls().values().find(|u| u.url == url);
             assert_eq!(found_url.and_then(|u| u.offset), html.find(as_written), "{url}");
         }
-        assert_eq!(found.get_count(), 9);
+        assert_eq!(found.get_count(), 11);
     }
 
     #[test]
@@ -1254,6 +1298,70 @@ mod tests {
             ),
             "<div style='background:url( \"../img/a.a4c591bad0.png\" ),url(\"../img/b.png\")'></div>"
         );
+    }
+
+    #[test]
+    fn a_nul_in_a_style_attribute_with_a_character_reference_leaves_the_url_where_it_is() {
+        // The HTML parser turns U+0000 into U+FFFD, which is longer. The URL is still replaced
+        // where it is written, also a non-ASCII one and one in the last tag of the page.
+        let page = "https://example.com/";
+        for (written, exported) in [
+            (
+                "<div style=\"font-family:&quot;A&quot;;background:url(/img/n1.png)\0\"></div>",
+                "<div style=\"font-family:&quot;A&quot;;background:url(img/n1.png)\0\"></div>",
+            ),
+            (
+                "<div style=\"font-family:&quot;A&quot;;background:url(/img/caf\u{e9}.png)\0\"></div>",
+                "<div style=\"font-family:&quot;A&quot;;background:url(img/caf\u{e9}.png)\0\"></div>",
+            ),
+            (
+                "<p>x</p><div style=\"a:&amp;\0\0\0\0\0\0\0\0 url(/img/n3.png)\0\">",
+                "<p>x</p><div style=\"a:&amp;\0\0\0\0\0\0\0\0 url(img/n3.png)\0\">",
+            ),
+            // A NUL before the reference, between two references and inside the URL
+            (
+                "<div style=\"a:\0&quot;\0&quot;;background:url(/img/n\u{e9}4.png?x=1&amp;y=2),url(/img/n\x005.png)\"></div>",
+                "<div style=\"a:\0&quot;\0&quot;;background:url(img/n\u{e9}4.a4c591bad0.png),url(img/n_5.png)\"></div>",
+            ),
+        ] {
+            assert_eq!(offline(ContentTypeId::Html, page, written), exported, "{written:?}");
+        }
+    }
+
+    #[test]
+    fn a_url_is_only_replaced_where_the_attribute_value_decodes_to_it() {
+        let written = "x:&quot;\u{e9}&quot;;background:url(/img/a.png?x=1&amp;y=2)";
+        let (css, after_reference) = decode_style_attribute(written);
+        let found_url = "/img/a.png?x=1&y=2";
+        let start = css.find(found_url).unwrap();
+        let found = start..start + found_url.len();
+        let as_written = url_as_written(written, &after_reference, &found, found_url).unwrap();
+        assert_eq!(&written[as_written.clone()], "/img/a.png?x=1&amp;y=2");
+
+        // Offsets that lead somewhere else: before the URL, after its start, past the end of the
+        // value, into a character, or to an end before the start
+        let moved = |by: isize| -> Vec<(usize, usize)> {
+            (after_reference.iter())
+                .map(|(in_css, in_raw)| (*in_css, in_raw.saturating_add_signed(by)))
+                .collect()
+        };
+        let into_character = (written.find('\u{e9}').unwrap() + 1) as isize - as_written.start as isize;
+        for wrong in [
+            moved(-5),
+            moved(1),
+            moved(1000),
+            moved(into_character),
+            vec![(0, 40), (start + 1, 0)],
+        ] {
+            assert_eq!(url_as_written(written, &wrong, &found, found_url), None, "{wrong:?}");
+        }
+        // A URL with a NUL and a reference: the HTML parser reads the NUL as U+FFFD
+        let written = "background:url(/img/a\0.png?x=1&amp;y=2)";
+        let (css, after_reference) = decode_style_attribute(written);
+        let found_url = "/img/a\0.png?x=1&y=2";
+        let start = css.find(found_url).unwrap();
+        let found = start..start + found_url.len();
+        assert_eq!(url_as_written(written, &after_reference, &found, found_url), None);
     }
 
     #[test]
