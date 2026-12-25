@@ -1235,10 +1235,15 @@ fn is_css_type(attributes: &str) -> bool {
         })
 }
 
+/// The CSS of the page that the byte at `offset` lies in (`css` as returned by `inline_css`).
+pub(crate) fn inline_css_at(css: &[InlineCss], offset: usize) -> Option<&InlineCss> {
+    let next = css.partition_point(|part| part.range.end <= offset);
+    css.get(next).filter(|part| part.range.start <= offset)
+}
+
 /// Whether the byte at `offset` of the page lies in its CSS (`css` as returned by `inline_css`).
 pub(crate) fn is_inline_css(css: &[InlineCss], offset: usize) -> bool {
-    let next = css.partition_point(|part| part.range.end <= offset);
-    css.get(next).is_some_and(|part| part.range.start <= offset)
+    inline_css_at(css, offset).is_some()
 }
 
 /// Quote and value of an image attribute captured by `RE_TAG_ATTRIBUTE`, when the value can be a URL

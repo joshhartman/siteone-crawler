@@ -10,7 +10,7 @@ use regex::Regex;
 
 use crate::content_processor::base_processor::{ProcessorConfig, StoredUrlFn, convert_url_to_relative, is_relevant};
 use crate::content_processor::content_processor::ContentProcessor;
-use crate::content_processor::html_processor::{inline_css, is_inline_css};
+use crate::content_processor::html_processor::{inline_css, inline_css_at, is_inline_css};
 use crate::engine::found_url::{UrlSource, decode_attribute_value};
 use crate::engine::found_urls::FoundUrls;
 use crate::engine::parsed_url::ParsedUrl;
@@ -26,8 +26,17 @@ static RE_IS_FONT: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)\.(eot|ttf|woff2|
 
 static RE_IS_CSS: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)\.css(\?.*|#.*)?$").unwrap());
 
-static RE_CSS_URL_OFFLINE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r#"(?i)url\((['"]?)((?:[^'")\s]|\([^)]*\))+)['"]?\)"#).unwrap());
+/// A `url()` the offline export rewrites: group 2 is the URL, groups 1 and 3 are what stands
+/// before and after it. ASCII whitespace may stand between the parenthesis and the quote or an
+/// unquoted URL (CSS syntax); inside the quotes it is part of the string, and the URL parser
+/// strips it from both ends. It is not `\s`, which would take a non-breaking space of the URL
+/// for whitespace.
+static RE_CSS_URL_OFFLINE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r#"(?i)(url\([ \t\n\r\x0C]*['"]?[ \t\n\r\x0C]*)((?:[^'")\s]|\([^)]*\))+)([ \t\n\r\x0C]*['"]?[ \t\n\r\x0C]*\))"#,
+    )
+    .unwrap()
+});
 
 /// The comments (`/* … */`) and strings (`"…"`, `'…'`) of CSS text as byte ranges, in order: a
 /// `url(` that starts in one of them is text, not a file the browser loads. A comment without an
@@ -287,22 +296,48 @@ impl ContentProcessor for CssProcessor {
     fn apply_content_changes_for_offline_version(
         &self,
         content: &mut String,
-        _content_type: ContentTypeId,
+        content_type: ContentTypeId,
         url: &ParsedUrl,
         _remove_unwanted_code: bool,
     ) {
+        // In a page the rewrite follows what the crawl finds there (`find_urls_for_content_type`)
+        let is_page = content_type == ContentTypeId::Html;
+        let page_css = if is_page { inline_css(content) } else { Vec::new() };
+
         *content = RE_CSS_URL_OFFLINE
             .replace_all(content, |caps: &regex::Captures| {
-                let quote = caps.get(1).map_or("", |m| m.as_str());
+                let as_written = caps.get(0).map_or("", |m| m.as_str());
                 let found_url = caps.get(2).map_or("", |m| m.as_str());
 
                 // If data URI, anchor, or non-requestable resource, skip
                 if !utils::is_href_for_requestable_resource(found_url) || found_url.starts_with('#') {
-                    return caps.get(0).map_or("", |m| m.as_str()).to_string();
+                    return as_written.to_string();
                 }
 
+                if is_page {
+                    let is_rewritten = match inline_css_at(&page_css, caps.get(2).map_or(0, |m| m.start())) {
+                        // A style attribute with a `&` may hold character references, and then
+                        // its CSS is the decoded value: rewriting that means decoding the value
+                        // and encoding it again, which is not done, so it stays as written
+                        Some(css) if css.is_attribute => !content[css.range.clone()].contains('&'),
+                        // In a <style> element every `url()` is a file the browser loads
+                        Some(_) => true,
+                        // Script and other text: `el.style.background = "url(/img/hero.jpg)"` is
+                        // a file the crawl requests, `new URL(location.href)` is not
+                        None => {
+                            RE_IS_IMAGE.is_match(found_url)
+                                || RE_IS_FONT.is_match(found_url)
+                                || RE_IS_CSS.is_match(found_url)
+                        }
+                    };
+                    if !is_rewritten {
+                        return as_written.to_string();
+                    }
+                }
+
+                // Only the URL is replaced: the `url(` as written, the quotes and the whitespace stay
                 let relative_url = convert_url_to_relative(url, found_url, None, &self.config);
-                format!("url({}{}{})", quote, relative_url, quote)
+                format!("{}{}{}", &caps[1], relative_url, &caps[3])
             })
             .to_string();
 
@@ -756,5 +791,103 @@ mod tests {
             "#frag",
         ];
         assert_eq!(as_written.map(convert), as_written);
+    }
+
+    fn offline(content_type: ContentTypeId, url: &str, content: &str) -> String {
+        let mut content = content.to_string();
+        CssProcessor::new(make_config()).apply_content_changes_for_offline_version(
+            &mut content,
+            content_type,
+            &ParsedUrl::parse(url, None),
+            false,
+        );
+        content
+    }
+
+    #[test]
+    fn a_url_written_without_whitespace_is_rewritten_for_offline() {
+        let css = "a{background:url(/img/a.png)} b{background:url(\"/img/b.png\")} c{background:url('/img/c.png')} \
+                   d{background:url(/img/d.png?v=1)} e{background:url(data:image/png;base64,AAAA)} f{fill:url(#frag)} \
+                   g{background:url(../img/g.png)} @import url(/css/h.css);";
+        assert_eq!(
+            offline(ContentTypeId::Stylesheet, "https://example.com/css/style.css", css),
+            "a{background:url(../img/a.png)} b{background:url(\"../img/b.png\")} c{background:url('../img/c.png')} \
+             d{background:url(../img/d.38609a28ef.png)} e{background:url(data:image/png;base64,AAAA)} f{fill:url(#frag)} \
+             g{background:url(../img/g.png)} @import url(../css/h.css);"
+        );
+        assert_eq!(
+            offline(
+                ContentTypeId::Html,
+                "https://example.com/dir/page.html",
+                &format!("<style>{css}</style><div style='{css}'></div>")
+            ),
+            "<style>CSS</style><div style='CSS'></div>".replace(
+                "CSS",
+                "a{background:url(../img/a.png)} b{background:url(\"../img/b.png\")} c{background:url('../img/c.png')} \
+                 d{background:url(../img/d.38609a28ef.png)} e{background:url(data:image/png;base64,AAAA)} \
+                 f{fill:url(#frag)} g{background:url(../img/g.png)} @import url(../css/h.css);"
+            )
+        );
+    }
+
+    #[test]
+    fn a_url_written_with_whitespace_is_rewritten_for_offline() {
+        // Only the URL is replaced: the whitespace, the quotes and the case of `url(` stay. A
+        // non-breaking space is not whitespace of CSS.
+        let css = "a{background:url( \"/img/a.png\" )} b{background:url(\" /img/b.png\")} \
+                   c{background:url('/img/c.png ')} d{background:url( /img/d.png )} e{background:url(/img/e.png)} \
+                   f{background:url(data:image/png;base64,AAAA)} g{fill:url( #frag )} \
+                   h{background:url(\"\u{a0}/img/h.png\")} i{background:URL(\n\t'/img/i.png'\r\n)}";
+        assert_eq!(
+            offline(ContentTypeId::Stylesheet, "https://example.com/css/style.css", css),
+            "a{background:url( \"../img/a.png\" )} b{background:url(\" ../img/b.png\")} \
+             c{background:url('../img/c.png ')} d{background:url( ../img/d.png )} e{background:url(../img/e.png)} \
+             f{background:url(data:image/png;base64,AAAA)} g{fill:url( #frag )} \
+             h{background:url(\"\u{a0}/img/h.png\")} i{background:URL(\n\t'../img/i.png'\r\n)}"
+        );
+
+        let html = "<html><head><style>a{background:url( \"/img/a.png\" )}</style></head>\
+                    <body><div style=\"background:url( /img/b.png )\"></div></body></html>";
+        assert_eq!(
+            offline(ContentTypeId::Html, "https://example.com/", html),
+            "<html><head><style>a{background:url( \"img/a.png\" )}</style></head>\
+             <body><div style=\"background:url( img/b.png )\"></div></body></html>"
+        );
+    }
+
+    #[test]
+    fn the_url_rewrite_of_a_page_mirrors_what_the_crawl_finds() {
+        // In the CSS of the page every url() is a file, whatever its extension. In script and
+        // prose only a url() with an image, font or CSS extension is one, and script that only
+        // looks like a url() stays as written.
+        let html = "<html><head><style>a{background:url(/bg/pattern)}</style>\n\
+                    <script>var u = new URL(location.href); var v = getUrl(x); var w = new URL( location.href );\n\
+                    el.style.background = \"url(/img/hero.jpg)\"; el.style.backgroundImage = \"URL( '/img/upper.jpg' )\";\n\
+                    el.style.cursor = \"url(/bg/in-script)\";</script>\n\
+                    </head><body><div style=\"background:url(/bg/inline)\"></div>\n\
+                    <p>Use url(/path-in-prose) in CSS.</p></body></html>";
+        assert_eq!(
+            offline(ContentTypeId::Html, "https://example.com/dir/page.html", html),
+            "<html><head><style>a{background:url(../bg/pattern.html)}</style>\n\
+             <script>var u = new URL(location.href); var v = getUrl(x); var w = new URL( location.href );\n\
+             el.style.background = \"url(../img/hero.jpg)\"; el.style.backgroundImage = \"URL( '../img/upper.jpg' )\";\n\
+             el.style.cursor = \"url(/bg/in-script)\";</script>\n\
+             </head><body><div style=\"background:url(../bg/inline.html)\"></div>\n\
+             <p>Use url(/path-in-prose) in CSS.</p></body></html>"
+        );
+    }
+
+    #[test]
+    fn a_style_attribute_with_a_character_reference_is_left_as_written_offline() {
+        // Its CSS is the decoded value: rewriting it means decoding and encoding it again, which
+        // is not done yet. The `&` of another attribute does not count.
+        let as_written = "<div style=\"background:url(/img/a.png?x=1&amp;y=2)\"></div>\
+                          <div style=\"font-family:&quot;A&quot;;background:url(/img/b.png)\"></div>\
+                          <div style=\"background:url(&quot;/img/c.png&quot;)\"></div>";
+        let html = format!("{as_written}<div style=\"background:url(/img/d.png)\" title=\"a &amp; b\"></div>");
+        assert_eq!(
+            offline(ContentTypeId::Html, "https://example.com/dir/page.html", &html),
+            format!("{as_written}<div style=\"background:url(../img/d.png)\" title=\"a &amp; b\"></div>")
+        );
     }
 }

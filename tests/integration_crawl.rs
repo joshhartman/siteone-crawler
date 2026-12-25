@@ -3148,7 +3148,7 @@ fn dangling_references(export: &Path) -> Vec<String> {
     )
     .unwrap();
     let meta_refresh_reference = regex::Regex::new(r#"(?i)<meta[^>]*\burl=([^"'>\s]+)"#).unwrap();
-    let css_reference = regex::Regex::new(r#"url\(['"]?([^'")]+)['"]?\)"#).unwrap();
+    let css_reference = regex::Regex::new(r#"url\(\s*['"]?([^'")]+)['"]?\s*\)"#).unwrap();
     // `](destination)` or `](destination "title")`
     let markdown_reference = regex::Regex::new(r#"\]\(([^)\s]+)(?:\s+"(?:[^"\\]|\\.)*")?\)"#).unwrap();
     let mut dangling = Vec::new();
@@ -4058,6 +4058,80 @@ fn offline_export_reads_a_link_as_a_browser_does() {
         assert!(index.contains(expected), "missing {expected} in {index}");
     }
     assert!(export.join("x.html").is_file(), "x.html is stored");
+    assert_eq!(dangling_references(&export), Vec::<String>::new());
+}
+
+/// A `url()` written with whitespace around its URL is requested by the crawl, and the offline
+/// export leads it to the stored file: in a stylesheet, in a `<style>` element and in a style
+/// attribute. Only the URL is rewritten, and script that only looks like a `url()` stays as
+/// written.
+#[test]
+fn stylesheet_urls_written_with_whitespace_lead_to_the_exported_files() {
+    let tmp = TempDir::new("offline-css-whitespace");
+    let image = |path: &'static str| Route {
+        path,
+        headers: vec![("Content-Type", "image/png".to_string())],
+        body: PNG_1X1.to_vec(),
+    };
+    let server = RecordingServer::start(vec![
+        Route {
+            path: "/",
+            headers: vec![("Content-Type", "text/html; charset=utf-8".to_string())],
+            body: br#"<html><head><title>Home</title><link rel="stylesheet" href="/css/style.css">
+<style>h1{background:url(" /img/b.png")}</style>
+<script>var here = new URL(location.href);</script></head>
+<body><h1>Home</h1><p style="background:url( /img/c.png )">x</p></body></html>"#
+                .to_vec(),
+        },
+        Route {
+            path: "/css/style.css",
+            headers: vec![("Content-Type", "text/css".to_string())],
+            body: b"body{background:url( \"/img/a.png\" )}".to_vec(),
+        },
+        image("/img/a.png"),
+        image("/img/b.png"),
+        image("/img/c.png"),
+    ]);
+    let export = tmp.path.join("export");
+
+    let output = run_crawler(&[
+        NO_CONFIG_FILE,
+        &format!("--url={}", server.url()),
+        LOCAL_ANALYZERS,
+        "--http-cache-dir=",
+        &format!("--offline-export-dir={}", export.display()),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let heads = server.requests();
+    for name in ["a", "b", "c"] {
+        assert!(
+            heads
+                .iter()
+                .any(|head| head.starts_with(&format!("GET /img/{name}.png "))),
+            "{name}: {heads:#?}"
+        );
+        assert_eq!(
+            std::fs::read(export.join(format!("img/{name}.png"))).ok().as_deref(),
+            Some(&PNG_1X1[..]),
+            "img/{name}.png is stored"
+        );
+    }
+    let css = std::fs::read_to_string(export.join("css/style.css")).expect("css/style.css");
+    assert_eq!(css, "body{background:url( \"../img/a.png\" )}");
+    let index = std::fs::read_to_string(export.join("index.html")).expect("index.html");
+    for expected in [
+        r#"<style>h1{background:url(" img/b.png")}</style>"#,
+        r#"<p style="background:url( img/c.png )">"#,
+        "var here = new URL(location.href);",
+    ] {
+        assert!(index.contains(expected), "missing {expected} in {index}");
+    }
     assert_eq!(dangling_references(&export), Vec::<String>::new());
 }
 
