@@ -412,16 +412,15 @@ views show what is still broken.
   reuses no stored answer that is a second old or older and stores its own (every real request
   overwrites the stored entry). An answer the child reports as `cached` (an entry written less than a
   second before) is not a retry: the URL is requested once more with the cache off. A later crawl
-  with the same settings gets the retried answer from the cache only where its request has the same
-  cache key as the child's. The child's request has no `Origin` header (a start URL never has one),
-  and `Origin` is part of the key. An **image** never gets the header, so a later crawl always sees a
-  retried image (and the start page). A **page or other file found as a link** gets the header only
-  when the page it was found on is already recorded at that moment (`src/engine/crawler.rs`,
-  `get_origin_header_value_by_source_uq_id`), which depends on timing: the later crawl may get the
-  retried answer, request the URL again, or reuse its own stored answer of the earlier crawl — a
-  stored 404 or 403 for the cache's lifetime (`--http-cache-ttl`, 24 h by default); stored 429, 5xx
-  and failed requests are never reused. (The reused 404 and the repeated request were both
-  observed with one local server; a test pins the image and allows the three for the page.)
+  with the same settings reads the retried answer from the cache: the key is the request (host,
+  port, scheme, URL, method, User-Agent, `Accept`, `Accept-Encoding` and the credentials that were
+  sent), not the `Origin` header, so the child's request and the crawl's request for one URL share
+  one entry — a page found as a link as well as an image or the start page. Two exceptions: with
+  `--add-random-query-params` no request has the URL of an earlier one, so nothing is reused; and a
+  retry that found an entry less than a second old ran with the cache off and stored nothing, so the
+  later crawl reuses that entry — a stored 404 or 403 for the cache's lifetime (`--http-cache-ttl`,
+  24 h by default); stored 429, 500, 502 and 503 answers and failed requests are never reused. (A
+  test pins the page and the image: the retried 200 is read from the cache without a request.)
 - **An external link** is checked again exactly as in §4.7 (one `GET`, no site credentials); the
   new answer replaces the link's entry in `external-links.json`.
 - **A run whose configuration is incomplete** — opened from History after using `--http-auth` or
@@ -1137,8 +1136,8 @@ test runs a real Bash.
 of a crawled URL sends exactly one request (no robots.txt, no asset, no link, the redirect not
 followed) and reads the title; two retries send two requests; a 404 that answers 200 now is reported
 200 although the cache holds the 404, and a crawl afterwards with the same settings gets the retried
-image from the cache without a request, while for the page found as a link any of the three
-outcomes of §4.9 is accepted (the `Origin` key); Stop ends a pass at once and nothing more is requested; a missing crawler is an
+page and image from the cache without a request (the test first waits until the crawl's entries are
+a second old); Stop ends a pass at once and nothing more is requested; a missing crawler is an
 error on the URL; an external link is checked again once; a refused URL is not requested.
 
 **Integration tests** (`gui/tests/core_*.rs`, use the built `siteone-crawler` binary; they serve a
