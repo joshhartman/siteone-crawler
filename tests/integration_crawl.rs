@@ -4310,6 +4310,135 @@ fn a_style_attribute_written_with_an_ampersand_leads_to_the_exported_files() {
     }
 }
 
+/// CSS has no character references: a `url()` of a stylesheet or of a `<style>` element is
+/// requested as written, with the five characters `&amp;` in its query, and the offline export
+/// links the file stored for exactly that URL.
+#[test]
+fn a_css_url_with_a_literal_character_reference_leads_to_its_exported_file() {
+    let tmp = TempDir::new("offline-css-literal-reference");
+    let image = |path: &'static str| Route {
+        path,
+        headers: vec![("Content-Type", "image/png".to_string())],
+        body: PNG_1X1.to_vec(),
+    };
+    let server = RecordingServer::start(vec![
+        Route {
+            path: "/",
+            headers: vec![("Content-Type", "text/html; charset=utf-8".to_string())],
+            body: br#"<html><head><title>Home</title><link rel="stylesheet" href="/css/style.css">
+<style>h1{background:url(/img/a.png?v=1&amp;w=2)} h2{background:url(/img/b.png?v=1&w=2)}</style></head>
+<body><h1>Home</h1><h2>x</h2></body></html>"#
+                .to_vec(),
+        },
+        Route {
+            path: "/css/style.css",
+            headers: vec![("Content-Type", "text/css".to_string())],
+            body: b"body{background:url(/img/a.png?v=1&amp;w=2)} p{background:url(/img/b.png?v=1&w=2)}".to_vec(),
+        },
+        image("/img/a.png"),
+        image("/img/b.png"),
+    ]);
+    let export = tmp.path.join("export");
+
+    let output = run_crawler(&[
+        NO_CONFIG_FILE,
+        &format!("--url={}", server.url()),
+        LOCAL_ANALYZERS,
+        "--http-cache-dir=",
+        &format!("--offline-export-dir={}", export.display()),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let heads = server.requests();
+    let mut images: Vec<&str> = heads
+        .iter()
+        .filter_map(|head| head.split_whitespace().nth(1))
+        .filter(|target| target.starts_with("/img/"))
+        .collect();
+    images.sort();
+    assert_eq!(images, ["/img/a.png?v=1&amp;w=2", "/img/b.png?v=1&w=2"], "{heads:#?}");
+    assert_eq!(exported_files(&export.join("img")).len(), 2, "one file for each image");
+
+    let url_targets = |text: &str| -> Vec<String> {
+        regex::Regex::new(r"url\(([^)]+)\)")
+            .unwrap()
+            .captures_iter(text)
+            .map(|caps| caps[1].to_string())
+            .collect()
+    };
+    let css = std::fs::read_to_string(export.join("css/style.css")).expect("css/style.css");
+    let index = std::fs::read_to_string(export.join("index.html")).expect("index.html");
+    let in_stylesheet: Vec<String> = url_targets(&css).iter().map(|link| format!("css/{link}")).collect();
+    let in_page = url_targets(&index);
+    assert_eq!(in_stylesheet.len(), 2, "{css}");
+    assert_eq!(in_page.len(), 2, "{index}");
+    for link in in_stylesheet.iter().chain(&in_page) {
+        assert_eq!(
+            std::fs::read(export.join(link)).ok().as_deref(),
+            Some(&PNG_1X1[..]),
+            "{link} in {css} and {index}"
+        );
+    }
+}
+
+/// An attribute value is decoded once: `href="/p.html?x=1&amp;amp;y=2"` is the URL
+/// `/p.html?x=1&amp;y=2`, which is requested like that, and the exported link leads to the page
+/// stored for it.
+#[test]
+fn a_link_with_a_twice_escaped_ampersand_leads_to_its_exported_page() {
+    let tmp = TempDir::new("offline-href-twice-escaped");
+    let page = |path: &'static str, body: &'static str| Route {
+        path,
+        headers: vec![("Content-Type", "text/html; charset=utf-8".to_string())],
+        body: body.as_bytes().to_vec(),
+    };
+    let server = RecordingServer::start(vec![
+        page(
+            "/",
+            r#"<html><head><title>Home</title></head><body><a href="/p.html?x=1&amp;amp;y=2">P</a></body></html>"#,
+        ),
+        page(
+            "/p.html",
+            "<html><head><title>P</title></head><body><h1>P</h1></body></html>",
+        ),
+    ]);
+    let export = tmp.path.join("export");
+
+    let output = run_crawler(&[
+        NO_CONFIG_FILE,
+        &format!("--url={}", server.url()),
+        LOCAL_ANALYZERS,
+        "--http-cache-dir=",
+        &format!("--offline-export-dir={}", export.display()),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let heads = server.requests();
+    assert!(
+        heads.iter().any(|head| head.starts_with("GET /p.html?x=1&amp;y=2 ")),
+        "{heads:#?}"
+    );
+    let index = std::fs::read_to_string(export.join("index.html")).expect("index.html");
+    let link = regex::Regex::new(r#"<a href="([^"]+)">P</a>"#)
+        .unwrap()
+        .captures(&index)
+        .map(|caps| caps[1].to_string())
+        .expect("the link to P");
+    let stored = std::fs::read_to_string(export.join(&link)).unwrap_or_default();
+    assert!(stored.contains("<h1>P</h1>"), "{link} in {index}");
+    assert_eq!(dangling_references(&export), Vec::<String>::new());
+}
+
 /// A 1×1 PNG: binary, not valid UTF-8.
 const PNG_1X1: [u8; 68] = [
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00,
