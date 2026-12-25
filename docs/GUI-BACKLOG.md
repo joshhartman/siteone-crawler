@@ -246,12 +246,18 @@ crawler as it is. Each entry says what the GUI does instead today.
       resolves to: skipped as "Not allowed host" unless an `--allowed-domain-*` option allows
       the host. *Left:* in CSS a backslash is an escape, so a browser requests `url(\/host/x)`
       from the site itself (`/host/x`); the crawler does not decode CSS escapes and skips it.
-    - `srcset` candidates after a bare comma or a comma and a line break are neither crawled
-      nor rewritten.
-    - A URL attribute is cut at the first quote of the other kind: `href="/o'c.css"` is
-      requested as `/o`.
-    - `<iframe src>`, SVG `<image href>` and SVG `<script href>` are not requested, and the
-      offline export links them to files it never stored.
+    - *Done:* `srcset` candidates are read as the browser reads them (`srcset_urls`): one after
+      a bare comma or on its own line is crawled and rewritten, and a comma inside a URL is part
+      of it.
+    - *Done:* outside the text of scripts a quoted URL attribute runs to its own closing quote
+      (`AttributePattern`): `href="/o'c.css"` is requested as written, no longer as `/o`, and
+      rewritten in the export; so is `<img src="/img/it's.png">`, which was not read at all. In
+      the text of a script, where markup is built from strings, a quote of either kind still
+      ends the value.
+    - *Done:* `<iframe src>` is requested as a page (source `<iframe src>`, also with
+      `--single-page`; a frame of another host is skipped like a link to it), and so is the
+      `<image href>` of inline SVG, so the offline export has the files it links. *Left:* SVG
+      `<script href>`; an `<iframe>` whose `src` a script sets (`data-src`).
     - `image-set("x.png" 1x)` without `url()` is not read; a `url(` left open at the end of a
       `style` attribute is not requested; `http:x` (a relative path on an http page) is never
       requested.
@@ -294,6 +300,8 @@ crawler as it is. Each entry says what the GUI does instead today.
     - A quoted `url()` with a space (`url("/img/my photo.jpg")`) is requested and stored, but
       not rewritten; a `%27` in a `url()` is written back as a bare apostrophe; a CSS `url()`
       that holds `&#` is stored but not linked.
+    - Markup built in a script from a path and a variable (`'<a href="/p/' + id + '">'`) is
+      rewritten to `href="p/index.html" + id + '">'`, which breaks the script.
     - A script call named `url(…)` whose argument names a stored file is rewritten like a CSS
       `url()` (`go(url(items))` can become a syntax error). A `url()` in script or a data
       attribute is looked up with `&amp;` read as `&` only: when the stored file is the one with
