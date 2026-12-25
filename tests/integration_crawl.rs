@@ -9945,3 +9945,45 @@ fn a_url_of_css_text_is_requested_as_written() {
         "robots.txt, the page, the stylesheet and two images: {heads:#?}"
     );
 }
+
+/// The value of a style attribute is decoded by the HTML parser, once, before it is CSS:
+/// `url(&quot;/img/a.png&quot;)` is `url("/img/a.png")` and `&amp;` in a query is `&`. Every
+/// `url()` of it is requested, whatever its extension, and never the text with its references.
+#[test]
+fn a_style_attribute_url_is_requested_from_its_decoded_value() {
+    let server = RecordingServer::start(vec![Route {
+        path: "/",
+        headers: vec![("Content-Type", "text/html; charset=utf-8".to_string())],
+        body: br#"<html><head><title>Home</title></head><body>
+<div style="background:url(&quot;/img/a.png&quot;)"></div>
+<div style="background:url(/b?x=1&amp;y=2)"></div>
+<div style='background:url("/bg/pattern")'></div>
+</body></html>"#
+            .to_vec(),
+    }]);
+    let output = run_crawler(&[
+        NO_CONFIG_FILE,
+        &format!("--url={}", server.url()),
+        LOCAL_ANALYZERS,
+        "--http-cache-dir=",
+        "--output-html-report=",
+        "--output-json-file=",
+        "--output-text-file=",
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let heads = server.requests();
+    for path in ["/img/a.png", "/b?x=1&y=2", "/bg/pattern"] {
+        assert!(
+            heads.iter().any(|head| head.starts_with(&format!("GET {path} "))),
+            "{path}: {heads:#?}"
+        );
+    }
+    assert!(!heads.iter().any(|head| head.contains("quot")), "{heads:#?}");
+    assert_eq!(heads.len(), 5, "robots.txt, the page and its three URLs: {heads:#?}");
+}

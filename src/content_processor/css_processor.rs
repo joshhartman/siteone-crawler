@@ -11,7 +11,7 @@ use regex::Regex;
 use crate::content_processor::base_processor::{ProcessorConfig, StoredUrlFn, convert_url_to_relative, is_relevant};
 use crate::content_processor::content_processor::ContentProcessor;
 use crate::content_processor::html_processor::{inline_css, is_inline_css};
-use crate::engine::found_url::UrlSource;
+use crate::engine::found_url::{UrlSource, decode_attribute_value};
 use crate::engine::found_urls::FoundUrls;
 use crate::engine::parsed_url::ParsedUrl;
 use crate::types::ContentTypeId;
@@ -86,6 +86,43 @@ fn css_comments_and_strings(css: &str) -> Vec<Range<usize>> {
     ranges
 }
 
+/// The CSS of a `style` attribute written with character references: `raw` decoded once, as the
+/// HTML parser decodes an attribute value, and where the text after each reference starts, in the
+/// CSS and in `raw`. A reference starts at `&` and ends before the next one, so `raw` is decoded
+/// piece by piece, and the text of a piece after its reference is the unchanged end of the piece.
+/// A piece also starts at each `\r`: the parser would turn CR LF into LF, and a line break kept
+/// as written keeps the offsets after it right.
+fn decode_style_attribute(raw: &str) -> (String, Vec<(usize, usize)>) {
+    let mut css = String::with_capacity(raw.len());
+    let mut after_reference = Vec::new();
+    let mut start = 0;
+    for end in raw.match_indices(['&', '\r']).map(|(at, _)| at).chain([raw.len()]) {
+        let piece = &raw[start..end];
+        let decoded = decode_attribute_value(piece);
+        let mut tail = (piece.bytes().rev().zip(decoded.bytes().rev()))
+            .take_while(|(written, read)| written == read)
+            .count();
+        if decoded != piece {
+            // The character of the reference is not text after it, also when the reference ends
+            // with that character (`&#59;` is `;`)
+            tail = tail.min(decoded.len() - decoded.chars().next().map_or(0, char::len_utf8));
+        }
+        css.push_str(&decoded);
+        after_reference.push((css.len() - tail, end - tail));
+        start = end;
+    }
+    (css, after_reference)
+}
+
+/// Where the offset `in_css` of the CSS of a `style` attribute is in the attribute value as
+/// written (`after_reference` as returned by `decode_style_attribute`).
+fn offset_as_written(after_reference: &[(usize, usize)], in_css: usize) -> usize {
+    let pieces_before = after_reference.partition_point(|(start, _)| *start <= in_css);
+    pieces_before
+        .checked_sub(1)
+        .map_or(in_css, |i| after_reference[i].1 + (in_css - after_reference[i].0))
+}
+
 pub struct CssProcessor {
     config: ProcessorConfig,
     debug_mode: bool,
@@ -115,13 +152,14 @@ impl CssProcessor {
         result
     }
 
-    /// Adds the `url()` references of `css` to `found_urls`. In CSS (`every_url`: a stylesheet or
-    /// the text of a `<style>` element) each one is a file the browser loads, unless it is inside a
-    /// comment or a string; one without an image, font or CSS extension counts as an image, and
-    /// the URL is taken as written. In other text (a whole HTML page, where the pattern also
-    /// matches script and prose) only those with such an extension are kept, read as a capture
-    /// (`&amp;` is `&`, a stray quote or trailing `&` is cut off). `in_page` maps the offset of a
-    /// URL in `css` to its offset in the page; `None` means the URL is not taken from this text.
+    /// Adds the `url()` references of `css` to `found_urls`. In CSS (`every_url`: a stylesheet, the
+    /// text of a `<style>` element or the decoded value of a `style` attribute) each one is a file
+    /// the browser loads, unless it is inside a comment or a string; one without an image, font or
+    /// CSS extension counts as an image, and the URL is taken as written. In other text (a whole
+    /// HTML page, where the pattern also matches script and prose) only those with such an
+    /// extension are kept, read as a capture (`&amp;` is `&`, a stray quote or trailing `&` is cut
+    /// off). `in_page` maps the offset of a URL in `css` to its offset in the page; `None` means
+    /// the URL is not taken from this text.
     fn add_css_urls(
         &self,
         found_urls: &mut FoundUrls,
@@ -209,17 +247,23 @@ impl ContentProcessor for CssProcessor {
         let source_url = source_url.get_full_url(true, false);
         let mut found_urls = FoundUrls::new();
         if content_type == ContentTypeId::Html {
-            // The text of each <style> element is CSS and is read as such. The rest of the page is
-            // script and other text, so the pass over the whole page leaves the CSS out.
+            // The text of each <style> element and the value of each style attribute is CSS and is
+            // read as such. The rest of the page is script and other text, so the pass over the
+            // whole page leaves the CSS out.
             let css = inline_css(content);
             for part in &css {
-                self.add_css_urls(
-                    &mut found_urls,
-                    &content[part.range.clone()],
-                    true,
-                    &source_url,
-                    |offset| Some(part.range.start + offset),
-                );
+                let written = &content[part.range.clone()];
+                if part.is_attribute && written.contains('&') {
+                    // An attribute value is CSS once its character references are decoded
+                    let (decoded, after_reference) = decode_style_attribute(written);
+                    self.add_css_urls(&mut found_urls, &decoded, true, &source_url, |offset| {
+                        Some(part.range.start + offset_as_written(&after_reference, offset))
+                    });
+                } else {
+                    self.add_css_urls(&mut found_urls, written, true, &source_url, |offset| {
+                        Some(part.range.start + offset)
+                    });
+                }
             }
             self.add_css_urls(&mut found_urls, content, false, &source_url, |offset| {
                 (!is_inline_css(&css, offset)).then_some(offset)
@@ -349,8 +393,9 @@ mod tests {
             ["/a.png", "/img?id=3", "bg/pattern", "x.cur"]
         );
 
-        // The text of a <style> element is CSS like a stylesheet. Script, a <style> that is the
-        // text of a script string, of a <textarea> or of a comment, and prose are not.
+        // The text of a <style> element and the value of a style attribute are CSS like a
+        // stylesheet. Script, a <style> that is the text of a script string, of a <textarea> or
+        // of a comment, and prose are not.
         let html = format!(
             "<html><head><style>{css}</style><script>var u = new URL(location.href); \
              var b = URL.createObjectURL(blob); var s = \"<style>a{{background:url(/in-script)}}</style>\";</script>\
@@ -361,8 +406,127 @@ mod tests {
         let page = ParsedUrl::parse("https://example.com/", None);
         assert_eq!(
             sorted_urls(processor.find_urls_for_content_type(&html, ContentTypeId::Html, &page)),
-            ["/a.png", "/img?id=3", "bg/pattern", "x.cur"]
+            ["/a.png", "/img?id=3", "bg/inline", "bg/pattern", "x.cur"]
         );
+    }
+
+    #[test]
+    fn a_style_attribute_is_read_from_its_decoded_value() {
+        let processor = CssProcessor::new(make_config());
+        // The HTML parser decodes the character references of the value once, then it is CSS
+        let html = concat!(
+            "<div style=\"background:url(&quot;/a.png&quot;)\"></div>",
+            "<div STYLE='background:url(\"/b/pattern\")'></div>",
+            "<div style=\"background:url(/c?x=1&amp;y=2)\"></div>",
+            "<div style=\"background:url(/d?x=1&amp;amp;y=2)\"></div>",
+            "<div style=\"background:url(/e.png?x=1&copy=2)\"></div>",
+            "<div style=\"background:url(/caf&eacute;)\"></div>",
+            "<div style=\"background:url(&#39;/f g&#39;)\"></div>",
+            "<div style=background:url(bg/inline)></div>",
+            "<div style=\"background:url(/first)\" style=\"background:url(/second)\"></div>",
+            // A comment and a string of the decoded CSS hold no URL
+            "<div style=\"/* url(/in-css-comment) */ content:&quot;url(/in-css-string)&quot;\"></div>",
+            // Not files to load
+            "<div style=\"fill:url(#frag);background:url(data:image/png;base64,AAAA);mask:url(var(--u));\
+             a:url();b:url( );c:url('');d:url(&quot;&quot;)\"></div>",
+            // The text of a <style> element is not decoded: a browser requests this broken URL too
+            "<style>a{background:url(&quot;/g&quot;)}</style>",
+            // Not a style attribute of a start tag
+            "<div data-style=\"background:url(/in-data-style)\"></div>",
+            "<div style=\"color:red\" style=\"background:url(/after-first)\"></div>",
+            "<p>style=\"background:url(/in-text)\"</p>",
+            "<script>var s = \"<div style=\\\"background:url(/in-script)\\\"></div>\"; \
+             var t = '<div style=\"background:url(/in-script-string)\"></div>';</script>",
+            "<textarea><div style=\"background:url(/in-textarea)\"></div></textarea>",
+            "<!-- <div style=\"background:url(/in-comment)\"></div> -->",
+        );
+        let page = ParsedUrl::parse("https://example.com/", None);
+        assert_eq!(
+            sorted_urls(processor.find_urls_for_content_type(html, ContentTypeId::Html, &page)),
+            [
+                "&quot;/g&quot;",
+                "/a.png",
+                "/b/pattern",
+                "/c?x=1&y=2",
+                "/caf\u{e9}",
+                "/d?x=1&amp;y=2",
+                "/e.png?x=1&copy=2",
+                "/f%20g",
+                "/first",
+                "bg/inline",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_style_attribute_decoded_piece_by_piece_is_the_value_decoded_as_a_whole() {
+        for raw in [
+            // Named and numeric references
+            "background:url(&quot;/a.png&quot;)",
+            "background:url(&#39;/a.png&#x27;)",
+            "font-family:&quot;caf&eacute;\u{e9}&nbsp;&quot;",
+            // Decoded once
+            "background:url(/d?x=1&amp;amp;y=2)",
+            // A legacy name without a semicolon: no reference before `=`, one at the end
+            "background:url(/e.png?x=1&copy=2)",
+            "background:url(/e.png?x=1&copy",
+            // A reference at the very start and at the very end, and adjacent ones
+            "&quot;x&quot;",
+            "&amp;&lt;&#62;&amp&amp;",
+            // References that are two characters, or whose character is their own last one
+            "&NotEqualTilde;&fjlig;",
+            "&#59;x&#x32",
+            // No reference
+            "background:url(/plain.png)",
+            "a & b &",
+            "&unknown;&;&#;&#x;",
+            "content:'x';\r\n background:url(/f.png)",
+        ] {
+            assert_eq!(decode_style_attribute(raw).0, decode_attribute_value(raw), "{raw:?}");
+        }
+        // The one difference: the HTML parser turns CR LF into LF, and here the line break stays
+        // as written (both are a line break in CSS), so that the offsets after it stay right
+        let raw = "content:&quot;x&quot;;\r\n background:url(/f.png?x=1&amp;y=2);\r\n color:red";
+        assert_eq!(
+            decode_style_attribute(raw).0.replace("\r\n", "\n"),
+            decode_attribute_value(raw)
+        );
+        assert!(decode_style_attribute(raw).0.contains("\r\n"));
+    }
+
+    #[test]
+    fn offsets_of_a_decoded_style_attribute_point_at_the_url_as_written() {
+        let processor = CssProcessor::new(make_config());
+        let html = concat!(
+            "<p>\u{e9}</p><div style=\"background:url(&quot;/a.png&quot;)\"></div>\r\n",
+            "<div style=\"content:&quot;x&quot;;background:url(/b.png)\"></div>\r\n",
+            "<div style=\"font-family:&quot;\u{e9}&nbsp;&quot;;background:url(/c.png?x=1&amp;y=2)\"></div>\r\n",
+            "<div style=\"background:url(&#47;e.png)\"></div>\r\n",
+            "<div style=\"content:&quot;x&quot;;\r\n background:url(/f.png);\r\n color:red\"></div>\r\n",
+            // A reference whose character is also its own last character
+            "<div style=\"content:&quot;x&quot;;background:url(&#59;g.png)\"></div>\r\n",
+            "<div style=\"background:url(/bg.jpg)\"></div>\r\n",
+            "<div style='background:url( \"/h.png?x=1&amp;y=2\" ),url(/i.png)'></div>",
+        );
+        let page = ParsedUrl::parse("https://example.com/", None);
+        let found = processor
+            .find_urls_for_content_type(html, ContentTypeId::Html, &page)
+            .unwrap();
+        for (url, as_written) in [
+            ("/a.png", "/a.png"),
+            ("/b.png", "/b.png"),
+            ("/c.png?x=1&y=2", "/c.png"),
+            ("/e.png", "&#47;e.png"),
+            ("/f.png", "/f.png"),
+            (";g.png", "&#59;g.png"),
+            ("/bg.jpg", "/bg.jpg"),
+            ("/h.png?x=1&y=2", "/h.png"),
+            ("/i.png", "/i.png"),
+        ] {
+            let found_url = found.get_urls().values().find(|u| u.url == url);
+            assert_eq!(found_url.and_then(|u| u.offset), html.find(as_written), "{url}");
+        }
+        assert_eq!(found.get_count(), 9);
     }
 
     #[test]

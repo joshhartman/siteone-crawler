@@ -1151,15 +1151,18 @@ fn split_at_scripts(html: &str) -> Vec<&str> {
     parts
 }
 
-/// CSS in an HTML page, as a byte range of the page: the text of a `<style>` element.
+/// CSS in an HTML page, as a byte range of the page: the text of a `<style>` element, or the
+/// value of a `style` attribute as written (`is_attribute`), which may hold character references.
 pub(crate) struct InlineCss {
     pub range: std::ops::Range<usize>,
+    pub is_attribute: bool,
 }
 
 /// The CSS of the page `html`, in order. The page is read from start to end as the browser reads
-/// it, so a `<style>` that is only text is not CSS: one in a comment, in a script string, in a
-/// `<textarea>` or `<title>`, or in an attribute value. Neither is a `<style>` with a `type`
-/// other than `text/css`.
+/// it, so a `<style>` or a `style` attribute that is only text is not CSS: one in a comment, in a
+/// script string, in a `<textarea>` or `<title>`, or in an attribute value. Neither is a `<style>`
+/// with a `type` other than `text/css`. Of the `style` attributes only those with a `(` are
+/// returned: the others cannot hold a `url()`.
 pub(crate) fn inline_css(html: &str) -> Vec<InlineCss> {
     let mut css = Vec::new();
     let mut position = 0;
@@ -1171,6 +1174,14 @@ pub(crate) fn inline_css(html: &str) -> Vec<InlineCss> {
             position = html[dashes..].find("-->").map_or(html.len(), |end| dashes + end + 3);
             continue;
         };
+        if let Some(attributes) = tag.get(2)
+            && let Some(value) = style_attribute_value(attributes.as_str())
+        {
+            css.push(InlineCss {
+                range: attributes.start() + value.start..attributes.start() + value.end,
+                is_attribute: true,
+            });
+        }
         let Some(name) = RAW_TEXT_ELEMENTS
             .iter()
             .find(|raw| name.as_str().eq_ignore_ascii_case(raw))
@@ -1184,11 +1195,32 @@ pub(crate) fn inline_css(html: &str) -> Vec<InlineCss> {
             .find(|at| starts_with_tag(&html[at + 2..], name))
             .unwrap_or(html.len());
         if *name == "style" && is_css_type(tag.get(2).map_or("", |m| m.as_str())) {
-            css.push(InlineCss { range: position..end });
+            css.push(InlineCss {
+                range: position..end,
+                is_attribute: false,
+            });
         }
         position = end;
     }
     css
+}
+
+/// Where the value of the `style` attribute is in these attributes of a start tag, when it holds
+/// a `(`. The first `style` attribute counts: the HTML parser drops a repeated attribute.
+fn style_attribute_value(attributes: &str) -> Option<std::ops::Range<usize>> {
+    // Most tags have no style attribute: they are not read attribute by attribute
+    if !attributes
+        .as_bytes()
+        .windows(5)
+        .any(|name| name.eq_ignore_ascii_case(b"style"))
+    {
+        return None;
+    }
+    let attribute = RE_TAG_ATTRIBUTE
+        .captures_iter(attributes)
+        .find(|attribute| attribute[2].eq_ignore_ascii_case("style"))?;
+    let value = attribute.get(3).or(attribute.get(4)).or(attribute.get(5))?;
+    value.as_str().contains('(').then(|| value.range())
 }
 
 /// Whether a `<style>` with these attributes holds CSS for a browser: it has no `type`, an empty
@@ -1657,9 +1689,11 @@ mod tests {
         );
         let source = ParsedUrl::parse("https://example.com/", None);
         let urls = link_details_processor().find_urls(html, &source).unwrap();
-        for url in ["/s.css", "/app.js", "/a.png", "/b.png", "/bg.jpg"] {
+        for url in ["/s.css", "/app.js", "/a.png", "/b.png"] {
             assert_eq!(found(&urls, url).offset, html.find(url), "{url}");
         }
+        // The CSS of a style attribute is read by the CssProcessor
+        assert!(!urls.get_urls().values().any(|u| u.url == "/bg.jpg"));
         // The whitespace around the URL is not part of it: the offset is where the URL starts
         assert_eq!(found(&urls, "/x").offset, html.find("/x"));
         assert_eq!(found(&urls, "/b.png").text.as_deref(), Some("Pic"));
@@ -1715,8 +1749,45 @@ mod tests {
     }
 
     #[test]
+    fn only_style_attributes_of_start_tags_are_inline_css() {
+        let html = concat!(
+            "<div style=\"background:url(/a)\"></div>\r\n",
+            "<div class=x STYLE='background:url(\"/b\")'></div>\r\n",
+            "<div style=background:url(/c)></div>\r\n",
+            "<div style = \"background:url(&quot;/d&quot;)\" hidden></div>\r\n",
+            "<style style=\"background:url(/e)\">a{background:url(/f)}</style>\r\n",
+            "<div data-style=\"background:url(/in-data-style)\"></div>\r\n",
+            "<div style=\"color:red\" style=\"background:url(/second)\"></div>\r\n",
+            "<div style></div><div style=\"\"></div><div style=\"color:red\"></div>\r\n",
+            "<p>style=\"background:url(/in-text)\"</p>\r\n",
+            "<p title=\"<div style='background:url(/in-attribute)'>\">x</p>\r\n",
+            "<script>var s = '<div style=\"background:url(/in-script)\"></div>';</script>\r\n",
+            "<textarea><div style=\"background:url(/in-textarea)\"></div></textarea>\r\n",
+            "<!-- <div style=\"background:url(/in-comment)\"></div> -->\r\n",
+            "</div style=\"background:url(/in-end-tag)\">",
+        );
+        let css: Vec<(&str, bool)> = inline_css(html)
+            .iter()
+            .map(|part| (&html[part.range.clone()], part.is_attribute))
+            .collect();
+        // The value as written, without its quotes
+        assert_eq!(
+            css,
+            [
+                ("background:url(/a)", true),
+                ("background:url(\"/b\")", true),
+                ("background:url(/c)", true),
+                ("background:url(&quot;/d&quot;)", true),
+                ("background:url(/e)", true),
+                ("a{background:url(/f)}", false),
+            ]
+        );
+    }
+
+    #[test]
     fn url_patterns_leave_the_css_of_the_page_to_the_css_processor() {
         let html = concat!(
+            "<div style=\"background:url(/img/in-attribute.png);src:url(&quot;/fonts/in-attribute.woff2&quot;)\"></div>",
             "<style>a{background:url(/img/in-style.png)} @font-face{src:url(/fonts/in-style.woff2)}</style>",
             "<script>el.style.background = \"url(/img/in-script.png)\"; var f = \"url(/fonts/in-script.woff2)\";</script>",
         );
