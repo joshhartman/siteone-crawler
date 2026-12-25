@@ -592,7 +592,8 @@ impl HtmlProcessor {
         // The URL a browser reads from the attribute (an Astro image query written with &#38;,
         // a WordPress one with &#038;)
         let value_decoded = decode_attribute_value(value_raw);
-        let value = &*value_decoded;
+        // ASCII whitespace around the URL is not part of it, however it is written (` /x`, `&#32;/x`)
+        let value = value_decoded.trim_ascii();
 
         // Ignore empty value, data URI, anchor, or non-http scheme
         if value.is_empty() || value.starts_with('#') || utils::has_non_http_scheme(value) {
@@ -1732,6 +1733,49 @@ mod tests {
         ] {
             assert_eq!(convert(written), convert(plain), "{written}");
             assert!(!convert(plain).contains(plain), "{plain} is rewritten");
+        }
+    }
+
+    #[test]
+    fn a_link_written_with_whitespace_around_it_points_to_the_stored_file() {
+        // ASCII whitespace around a URL attribute is not part of the URL a browser reads from it.
+        let processor = HtmlProcessor::new(make_config());
+        for page in ["https://example.com/", "https://example.com/dir/page.html"] {
+            let page = ParsedUrl::parse(page, None);
+            let convert = |tag: &str| {
+                let mut html = format!("<html><head></head><body>{tag}</body></html>");
+                processor.apply_content_changes_for_offline_version(&mut html, ContentTypeId::Html, &page, false);
+                html
+            };
+            // A non-breaking space is part of the URL
+            assert_ne!(
+                convert("<a href=\"\u{a0}/x.html\">x</a>"),
+                convert(r#"<a href="/x.html">x</a>"#)
+            );
+
+            let mut wrong = Vec::new();
+            for (written, plain) in [
+                (r#"<a href=" /x.html ">x</a>"#, r#"<a href="/x.html">x</a>"#),
+                (r#"<a href=" /x.html">x</a>"#, r#"<a href="/x.html">x</a>"#),
+                (r#"<a href="x.html ">x</a>"#, r#"<a href="x.html">x</a>"#),
+                ("<a href=\"\t/x\n\">x</a>", r#"<a href="/x">x</a>"#),
+                (r#"<a href="&#32;/x.html&#10;">x</a>"#, r#"<a href="/x.html">x</a>"#),
+                (r#"<img src=" /img/a.png " alt="">"#, r#"<img src="/img/a.png" alt="">"#),
+            ] {
+                if convert(written) != convert(plain) {
+                    wrong.push(format!("{written} -> {}", convert(written)));
+                }
+            }
+            // A fragment and a link with a non-http scheme stay as written
+            for tag in [
+                r##"<a href=" #top ">x</a>"##,
+                r#"<a href=" mailto:info@example.com ">x</a>"#,
+            ] {
+                if !convert(tag).contains(tag) {
+                    wrong.push(format!("{tag} -> {}", convert(tag)));
+                }
+            }
+            assert_eq!(wrong, Vec::<String>::new(), "on {}", page.path);
         }
     }
 

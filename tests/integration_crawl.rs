@@ -4008,19 +4008,28 @@ fn preserve_url_structure_with_original_urls_serves_every_link() {
 }
 
 /// The offline export reads a link as a browser does: one with a non-http scheme is not a file
-/// of the site and stays as written.
+/// of the site and stays as written, and ASCII whitespace around a URL is not part of it.
 #[test]
 fn offline_export_reads_a_link_as_a_browser_does() {
     let tmp = TempDir::new("offline-link-forms");
-    let server = RecordingServer::start(vec![Route {
-        path: "/",
-        headers: vec![("Content-Type", "text/html; charset=utf-8".to_string())],
-        body: br#"<html><head><title>Home</title></head><body><h1 id="top">Home</h1>
+    let server = RecordingServer::start(vec![
+        Route {
+            path: "/",
+            headers: vec![("Content-Type", "text/html; charset=utf-8".to_string())],
+            body: br##"<html><head><title>Home</title></head><body><h1 id="top">Home</h1>
 <a href="android-app://com.example/x">app</a>
 <a href="ftp://127.0.0.1/x">ftp</a>
-</body></html>"#
-            .to_vec(),
-    }]);
+<a href=" /x.html ">x</a>
+<a href=" #top">top</a>
+</body></html>"##
+                .to_vec(),
+        },
+        Route {
+            path: "/x.html",
+            headers: vec![("Content-Type", "text/html; charset=utf-8".to_string())],
+            body: b"<html><head><title>X</title></head><body><h1>X</h1></body></html>".to_vec(),
+        },
+    ]);
     let export = tmp.path.join("export");
 
     let output = run_crawler(&[
@@ -4041,9 +4050,14 @@ fn offline_export_reads_a_link_as_a_browser_does() {
     for expected in [
         r#"<a href="android-app://com.example/x">"#,
         r#"<a href="ftp://127.0.0.1/x">"#,
+        // the stored page
+        r#"<a href="x.html">"#,
+        // a fragment of the same page
+        r##"<a href=" #top">"##,
     ] {
         assert!(index.contains(expected), "missing {expected} in {index}");
     }
+    assert!(export.join("x.html").is_file(), "x.html is stored");
     assert_eq!(dangling_references(&export), Vec::<String>::new());
 }
 
