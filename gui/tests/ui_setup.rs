@@ -77,6 +77,65 @@ fn leaving_the_url_field_completes_the_scheme_and_checks_the_shape() {
 }
 
 #[test]
+fn an_audit_is_chosen_ready_made_or_put_together() {
+    // Clicks reach only what is on the screen.
+    const TALL: egui::Vec2 = egui::vec2(1280.0, 1600.0);
+    let env = Env::new();
+    let mut app = env.app();
+    app.session.config.url = "https://example.com/".to_string();
+    let mut harness = harness(app, TALL, egui::Theme::Light);
+    settle(&mut harness);
+    let audit_args = |harness: &egui_kittest::Harness<'_, App>| -> Vec<String> {
+        let args = preview(harness.state()).into_iter();
+        args.filter(|arg| arg.starts_with("--accessibility")).collect()
+    };
+    assert!(
+        harness
+            .query_by_role_and_label(Role::RadioButton, "Section 508")
+            .is_none()
+    );
+    harness
+        .get_by_role_and_label(Role::CheckBox, "Check accessibility")
+        .click();
+    settle(&mut harness);
+    assert_eq!(audit_args(&harness), ["--accessibility-audit=true"]);
+    assert!(is_on(&harness, Role::RadioButton, "Full audit"));
+
+    let choose = |harness: &mut egui_kittest::Harness<'_, App>, role: Role, label: &str| {
+        harness.get_by_role_and_label(role, label).click();
+        settle(harness);
+    };
+    choose(&mut harness, Role::RadioButton, "Section 508");
+    let section_508 = ["--accessibility-audit=true", "--accessibility-standard=wcag20aa"];
+    assert_eq!(audit_args(&harness), section_508);
+    assert!(shows_text(&harness, "Covers: Section 508"));
+
+    // Custom starts from what was chosen; every change stays there.
+    choose(&mut harness, Role::RadioButton, "Custom");
+    assert_eq!(audit_args(&harness), section_508);
+    choose(&mut harness, Role::CheckBox, "Images, video and sound");
+    let args = audit_args(&harness);
+    let checks = args
+        .iter()
+        .filter_map(|arg| arg.strip_prefix("--accessibility-checks:="));
+    let checks: Vec<&str> = checks.collect();
+    assert_eq!(checks, ["forms", "structure", "visual", "keyboard", "aria"]);
+    choose(&mut harness, Role::CheckBox, "Images, video and sound");
+    assert_eq!(audit_args(&harness), section_508, "all checks are the default");
+
+    choose(&mut harness, Role::RadioButton, "PDF documents only");
+    assert_eq!(
+        audit_args(&harness),
+        ["--accessibility-audit=true", "--accessibility-scope=documents"]
+    );
+    assert!(
+        harness
+            .query_by_role_and_label(Role::CheckBox, "Images, video and sound")
+            .is_none()
+    );
+}
+
+#[test]
 fn applying_a_preset_changes_the_form_and_the_command_preview() {
     let env = Env::new();
     let mut harness = harness(env.app(), LARGE, egui::Theme::Light);

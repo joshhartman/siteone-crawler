@@ -13,12 +13,17 @@ use async_trait::async_trait;
 use chromiumoxide::Browser;
 use chromiumoxide::cdp::browser_protocol::network::SetUserAgentOverrideParams;
 use chromiumoxide::cdp::browser_protocol::page::{
-    EnableParams as PageEnable, EventLifecycleEvent, NavigateParams, SetLifecycleEventsEnabledParams,
+    EnableParams as PageEnable, EventJavascriptDialogOpening, EventLifecycleEvent, HandleJavaScriptDialogParams,
+    NavigateParams, SetLifecycleEventsEnabledParams,
 };
+use chromiumoxide::error::CdpError;
 use futures::StreamExt;
 use tokio::sync::{Mutex, Semaphore};
 use tokio::task::JoinHandle;
 
+use crate::accessibility::engine::AuditSession;
+use crate::accessibility::page_audit::PageAudit;
+use crate::accessibility::selection::Selection;
 use crate::browser::diagnostics::{BrowserDiagnostics, ConsoleMessage, Severity};
 use crate::browser::launcher;
 use crate::engine::fetcher::Fetcher;
@@ -33,6 +38,8 @@ pub struct BrowserRenderer {
     http: HttpClient,
     options: Arc<CoreOptions>,
     page_semaphore: Arc<Semaphore>,
+    /// Set with `--accessibility-audit`.
+    accessibility: Option<AuditSession>,
     /// Unique per-run Chrome user-data dir, removed on shutdown.
     profile_dir: std::path::PathBuf,
 }
@@ -49,12 +56,21 @@ impl BrowserRenderer {
         } else {
             options.browser_workers.max(1) as usize
         };
+        let selection = options
+            .accessibility_audit
+            .then(|| Selection::new(&options).unwrap_or_default())
+            .filter(|selection| selection.scope.pages());
+        let accessibility = selection.map(|selection| {
+            let interaction_pages = options.accessibility_interaction_pages.max(0) as usize;
+            AuditSession::new(selection, interaction_pages, !options.url_list_urls.is_empty())
+        });
         Ok(Self {
             browser: Mutex::new(browser),
             handler_handle,
             http,
             options,
             page_semaphore: Arc::new(Semaphore::new(workers)),
+            accessibility,
             profile_dir,
         })
     }
@@ -80,7 +96,13 @@ impl BrowserRenderer {
     /// Render a URL and return the post-JS rendered HTML + diagnostics. Errors are returned as
     /// strings so the caller can fall back to the plain HTTP response. The page is always closed
     /// (bounded) and every long step is timeout-guarded so a wedged page can't hang the crawl.
-    async fn render(&self, url: &str, user_agent: &str) -> Result<(String, BrowserDiagnostics), String> {
+    /// `auditor` audits the accessibility of the page as well.
+    async fn render(
+        &self,
+        url: &str,
+        user_agent: &str,
+        auditor: Option<&AuditSession>,
+    ) -> Result<(String, BrowserDiagnostics, Option<PageAudit>), String> {
         let _permit = self
             .page_semaphore
             .acquire()
@@ -115,6 +137,11 @@ impl BrowserRenderer {
         let _ = page.execute(PageEnable::default()).await;
         let _ = page.execute(SetLifecycleEventsEnabledParams::new(true)).await;
         let mut lifecycle = page.event_listener::<EventLifecycleEvent>().await.ok();
+        // An open alert() blocks every script, also those of the audit.
+        let dialogs = match auditor {
+            Some(_) => dismiss_dialogs(&page).await,
+            None => None,
+        };
 
         // URL-encode spaces the way the HTTP client does, for a consistent request.
         let nav_url = url.replace(' ', "%20");
@@ -125,42 +152,44 @@ impl BrowserRenderer {
         // the budget is a hard failure (caller keeps the HTTP response); a timeout means we
         // capture whatever has rendered so far.
         let nav = async {
-            // Trigger navigation via raw Page.navigate, which returns immediately — `page.goto()`
-            // blocks until the `load` event, which would defeat the `domcontentloaded` wait
-            // semantics (we could never stop earlier than `load`). A hard navigation failure
-            // (DNS/conn/cert) surfaces as `error_text`.
-            let resp = page
-                .execute(NavigateParams::new(nav_url.clone()))
-                .await
-                .map_err(|e| format!("navigate failed: {}", e))?;
-            if let Some(err) = resp.result.error_text.as_deref()
-                && !err.is_empty()
-            {
-                return Err(format!("navigation failed: {}", err));
-            }
+            // Trigger the navigation and wait for the page at the same time: chromiumoxide answers
+            // Page.navigate only once `load` has fired in every frame, so waiting for it first
+            // would lose a page with a frame that never loads (e.g. a lazy one off screen) and
+            // defeat the `domcontentloaded` wait. A hard navigation failure (DNS/conn/cert)
+            // surfaces as `error_text`.
+            let navigate = page.execute(NavigateParams::new(nav_url.clone()));
+            tokio::pin!(navigate);
+            let mut answered = false;
 
             // Poll document.readyState — a STATE, not an event, so there is no race with a
             // DOMContentLoaded/load that fires before we'd start reading an event stream (that
             // race made very fast pages hang). `interactive` = DOMContentLoaded, `complete` = load.
             let need_complete = wait_for != "domcontentloaded";
             loop {
-                // Bound each evaluate so a pathological page (a sub-resource that hangs at the TCP
-                // level, keeping the navigation in-flight) can't wedge the poll; an evaluate
-                // failure/timeout just means "not ready yet" and we retry under the outer budget.
-                let ready_state =
-                    match tokio::time::timeout(Duration::from_secs(2), page.evaluate("document.readyState")).await {
-                        Ok(Ok(r)) => r.into_value::<String>().unwrap_or_default(),
-                        _ => String::new(),
-                    };
-                let reached = if need_complete {
-                    ready_state == "complete"
-                } else {
-                    ready_state == "interactive" || ready_state == "complete"
-                };
-                if reached {
-                    break;
+                tokio::select! {
+                    biased;
+                    response = &mut navigate, if !answered => {
+                        answered = true;
+                        match response {
+                            Ok(resp) => {
+                                if let Some(err) = resp.result.error_text.as_deref()
+                                    && !err.is_empty()
+                                {
+                                    return Err(format!("navigation failed: {}", err));
+                                }
+                            }
+                            // Some frame has not loaded; the page itself may be ready.
+                            Err(CdpError::Timeout) => {}
+                            Err(e) => return Err(format!("navigate failed: {}", e)),
+                        }
+                    }
+                    ready_state = ready_state(&page, answered) => {
+                        if ready_state == "complete" || (!need_complete && ready_state == "interactive") {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
                 }
-                tokio::time::sleep(Duration::from_millis(50)).await;
             }
 
             // For networkidle, additionally wait (briefly, bounded) for the network to go
@@ -211,6 +240,21 @@ impl BrowserRenderer {
             }
         };
 
+        // Accessibility audit: after the HTML was captured, so it is not part of any export, and
+        // before the screenshots, which hide cookie banners. The collector stops first, or the
+        // requests and messages the audit causes would be reported as the page's own.
+        let mut collector = Some(collector);
+        let mut diagnostics = None;
+        let mut audit = None;
+        let mut audit_time = Duration::ZERO;
+        let auditor = auditor.filter(|_| outcome.is_ok());
+        if let Some(auditor) = auditor {
+            diagnostics = collector.take().map(|c| c.finish());
+            let audit_start = std::time::Instant::now();
+            audit = Some(auditor.audit(&page).await);
+            audit_time = audit_start.elapsed();
+        }
+
         // Screenshots (each capture bounded) only when content succeeded; a failed capture is
         // recorded instead of dropped.
         let screenshots = if outcome.is_ok() && self.options.screenshots {
@@ -220,8 +264,11 @@ impl BrowserRenderer {
         };
 
         // Cleanup — ALWAYS abort the collector tasks and close the page, on success and error.
-        let mut diagnostics = collector.finish();
-        diagnostics.render_total_ms = start.elapsed().as_millis() as u64;
+        let mut diagnostics = diagnostics
+            .or_else(|| collector.take().map(|c| c.finish()))
+            .unwrap_or_default();
+        // The time of the audit is the crawler's, not the page's.
+        diagnostics.render_total_ms = start.elapsed().saturating_sub(audit_time).as_millis() as u64;
         diagnostics.screenshot_path = screenshots.first;
         diagnostics.extra_screenshots = screenshots.extra;
         diagnostics.screenshot_error = screenshots.error;
@@ -243,9 +290,16 @@ impl BrowserRenderer {
         // Re-tally AFTER setting screenshot_error / the nav-timeout warning, so they are
         // reflected in the severity counts (collector.finish() ran recount() before these).
         diagnostics.recount();
+        // Keyboard, spacing and reflow checks change the page, so nothing may use it after them.
+        if let (Some(auditor), Some(audit)) = (auditor, audit.as_mut()) {
+            auditor.interact(&page, url, audit).await;
+        }
+        if let Some(dialogs) = dialogs {
+            dialogs.abort();
+        }
         close_page(page).await;
 
-        outcome.map(|html| (html, diagnostics))
+        outcome.map(|html| (html, diagnostics, audit))
     }
 }
 
@@ -298,9 +352,18 @@ impl Fetcher for BrowserRenderer {
         let absolute_url = format!("{}://{}{}", scheme, authority, url);
 
         let http_exec_time = http_resp.exec_time;
-        match self.render(&absolute_url, user_agent).await {
-            Ok((rendered_html, mut diagnostics)) => {
+        // Error pages are left out of the accessibility audit: their address is what is wrong.
+        let auditor = self
+            .accessibility
+            .as_ref()
+            .filter(|_| is_html(&http_resp) && http_resp.status_code == 200);
+        match self.render(&absolute_url, user_agent, auditor).await {
+            Ok((rendered_html, mut diagnostics, audit)) => {
                 let mut resp = http_resp;
+                resp.accessibility = audit.map(|audit| PageAudit {
+                    requested: absolute_url,
+                    ..audit
+                });
                 // Only replace the body for actual HTML documents. Under --browser-render-all a
                 // non-HTML response (PDF/image/...) keeps its original bytes but still gets
                 // diagnostics/screenshot — replacing it with the viewer DOM would corrupt exports.
@@ -323,6 +386,8 @@ impl Fetcher for BrowserRenderer {
             // failure so the analyzer/summary don't falsely report "Browser OK".
             Err(e) => {
                 let mut resp = http_resp;
+                // A page that was not audited must not look like one without problems.
+                resp.accessibility = auditor.map(|_| PageAudit::failed(format!("the page could not be rendered: {e}")));
                 let mut diag = BrowserDiagnostics {
                     render_error: Some(e),
                     ..Default::default()
@@ -406,6 +471,34 @@ fn is_html(resp: &HttpResponse) -> bool {
     resp.get_content_type()
         .map(|ct| ct.to_lowercase().contains("text/html"))
         .unwrap_or(false)
+}
+
+/// `document.readyState` of the page being navigated to. Until the navigation is `answered` it is
+/// empty for the blank page before it and for the error page of the browser, whose reason the answer
+/// has; afterwards the page itself has led there. Bounded so a pathological page (a sub-resource that hangs at
+/// the TCP level, keeping the navigation in-flight) can't wedge the poll; a failure just means "not
+/// ready yet".
+async fn ready_state(page: &chromiumoxide::Page, answered: bool) -> String {
+    let js = if answered {
+        "document.readyState"
+    } else {
+        "/^(about:blank|chrome-error:)/.test(location.href) ? '' : document.readyState"
+    };
+    match tokio::time::timeout(Duration::from_secs(2), page.evaluate(js)).await {
+        Ok(Ok(state)) => state.into_value().unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+/// Close every dialog that scripts of the page open, until the task is aborted.
+async fn dismiss_dialogs(page: &chromiumoxide::Page) -> Option<JoinHandle<()>> {
+    let mut opened = page.event_listener::<EventJavascriptDialogOpening>().await.ok()?;
+    let page = page.clone();
+    Some(tokio::spawn(async move {
+        while opened.next().await.is_some() {
+            let _ = page.execute(HandleJavaScriptDialogParams::new(false)).await;
+        }
+    }))
 }
 
 /// Close a page, bounded so a wedged page can't hang the crawl.

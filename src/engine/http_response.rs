@@ -20,6 +20,9 @@ pub struct HttpResponse {
     /// Browser-rendering diagnostics (console/JS/network/security). `None` on the
     /// direct-HTTP path; populated only by the browser renderer.
     pub browser_diagnostics: Option<crate::browser::diagnostics::BrowserDiagnostics>,
+    /// Accessibility audit of the rendered page; only the browser renderer sets it, with
+    /// `--accessibility-audit`.
+    pub accessibility: Option<crate::accessibility::page_audit::PageAudit>,
 }
 
 impl HttpResponse {
@@ -43,6 +46,7 @@ impl HttpResponse {
             skipped_reason: None,
             loaded_from_cache: false,
             browser_diagnostics: None,
+            accessibility: None,
         }
     }
 
@@ -110,6 +114,7 @@ impl HttpResponse {
             skipped_reason: Some(reason),
             loaded_from_cache: false,
             browser_diagnostics: None,
+            accessibility: None,
         };
         response.skipped_reason = response.skipped_reason.take();
         response

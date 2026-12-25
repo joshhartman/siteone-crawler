@@ -214,6 +214,7 @@ jobs:
           cp "target/${{ matrix.target }}/release/siteone-crawler" "staging/siteone-crawler/"
           cp README.md "staging/siteone-crawler/" 2>/dev/null || true
           cp LICENSE "staging/siteone-crawler/" 2>/dev/null || true
+          cp THIRD-PARTY-NOTICES.md "staging/siteone-crawler/" 2>/dev/null || true
           chmod +x "staging/siteone-crawler/siteone-crawler"
           (cd staging && tar czf "../${ARTIFACT}.tar.gz" siteone-crawler/)
           echo "ARTIFACT_PATH=${ARTIFACT}.tar.gz" >> "$GITHUB_ENV"
@@ -228,6 +229,7 @@ jobs:
           cp "target/${{ matrix.target }}/release/siteone-crawler.exe" "staging/siteone-crawler/"
           cp README.md "staging/siteone-crawler/" 2>/dev/null || true
           cp LICENSE "staging/siteone-crawler/" 2>/dev/null || true
+          cp THIRD-PARTY-NOTICES.md "staging/siteone-crawler/" 2>/dev/null || true
           (cd staging && 7z a -r "../${ARTIFACT}.zip" siteone-crawler/)
           echo "ARTIFACT_PATH=${ARTIFACT}.zip" >> "$GITHUB_ENV"
 
@@ -377,6 +379,7 @@ jobs:
           mkdir -p ~/build
           cp "$GITHUB_WORKSPACE/dist/siteone-crawler/siteone-crawler" ~/build/
           cp "$GITHUB_WORKSPACE/LICENSE" ~/build/ 2>/dev/null || true
+          cp "$GITHUB_WORKSPACE/THIRD-PARTY-NOTICES.md" ~/build/ 2>/dev/null || true
 
           # Create APKBUILD
           cat > ~/build/APKBUILD << EOF
@@ -394,6 +397,7 @@ jobs:
           package() {
               install -Dm755 "\$startdir/siteone-crawler" "\$pkgdir/usr/bin/siteone-crawler"
               install -Dm644 "\$startdir/LICENSE" "\$pkgdir/usr/share/licenses/\$pkgname/LICENSE" 2>/dev/null || true
+              install -Dm644 "\$startdir/THIRD-PARTY-NOTICES.md" "\$pkgdir/usr/share/licenses/\$pkgname/THIRD-PARTY-NOTICES.md" 2>/dev/null || true
           }
           EOF
 

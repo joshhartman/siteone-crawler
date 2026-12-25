@@ -22,6 +22,7 @@ use crate::engine::crawler::{Crawler, compile_domain_patterns};
 use crate::engine::http_client::HttpClient;
 use crate::engine::parsed_url::ParsedUrl;
 use crate::error::{CrawlerError, CrawlerResult};
+use crate::export::accessibility_exporter::AccessibilityExporter;
 use crate::export::ai_consistency_exporter::AiConsistencyExporter;
 use crate::export::ai_elaborate_exporter::AiElaborateExporter;
 use crate::export::ai_geo_exporter::AiGeoExporter;
@@ -482,6 +483,7 @@ impl Manager {
                 total_requests_times_p90: basic_stats.total_requests_times_p90,
                 count_by_status: basic_stats.count_by_status.clone(),
                 count_by_content_type: basic_stats.count_by_content_type.clone(),
+                accessibility: st.get_accessibility_stats(),
             };
             if let Ok(mut out) = output.lock() {
                 out.add_total_stats(&output_stats);
@@ -505,6 +507,7 @@ impl Manager {
                 total_requests_times_p90: basic_stats.total_requests_times_p90,
                 count_by_status: basic_stats.count_by_status.clone(),
                 count_by_content_type: basic_stats.count_by_content_type.clone(),
+                accessibility: st.get_accessibility_stats(),
             };
             let quality_scores = scorer::calculate_scores(&summary, &output_stats);
             if let Ok(mut out) = output.lock() {
@@ -779,6 +782,31 @@ impl Manager {
                 if let Ok(st) = status.lock() {
                     st.add_critical_to_summary(geo_exporter.get_name(), &msg);
                 }
+            }
+        }
+
+        // The accessibility report (HTML + JSON + CSV), when the audit ran.
+        let has_accessibility_doc = status
+            .lock()
+            .is_ok_and(|st| st.with_accessibility_doc(|_| ()).is_some());
+        if has_accessibility_doc {
+            let run_id = format!(
+                "{}-{}",
+                chrono::Local::now().format("%Y-%m-%d.%H-%M-%S.%3f"),
+                std::process::id()
+            );
+            let host = options.get_initial_host(true);
+            let mut exporter = AccessibilityExporter::new(&options.accessibility_report_dir, &host, &run_id);
+            let export_result = match (status.lock(), output.lock()) {
+                (Ok(st), Ok(out)) => exporter.export(&st, &**out),
+                _ => Err(crate::error::CrawlerError::Export(
+                    "Cannot lock crawler state for the accessibility report".to_string(),
+                )),
+            };
+            if let Err(error) = export_result
+                && let Ok(st) = status.lock()
+            {
+                st.add_critical_to_summary("accessibility-report-failed", &error.to_string());
             }
         }
 

@@ -47,6 +47,7 @@ pub use texts::TextJob;
 
 use self::autosave::{Autosave, Done, Report, Step};
 use crate::backend::{runner, tools};
+use crate::model::accessibility::{self, AccessibilityLoad};
 use crate::model::config::{CrawlConfig, Shell, check_url, complete_url};
 use crate::model::history::RunRecord;
 use crate::model::link_check::RunLinks;
@@ -309,6 +310,8 @@ pub struct CurrentRun {
     pub result: ResultState,
     /// The History record as last written to `run.json`.
     pub record: RunRecord,
+    /// The accessibility report, once the run has ended.
+    pub accessibility: AccessibilityLoad,
     /// The external links of the run and their check (once the result JSON is loaded).
     pub links: RunLinks,
     /// Its retry queue and retry results (`retries.json`), merged into `state`.
@@ -483,6 +486,14 @@ pub struct App {
     applied_appearance: Option<(Theme, f32)>,
     /// [`Self::logic`] ran for the frame [`Self::show`] is about to draw.
     logic_done: bool,
+}
+
+/// Why a run did not start.
+enum LaunchError {
+    /// The configuration or the run folder.
+    Setup(String),
+    /// The crawler program.
+    Spawn(String),
 }
 
 impl App {
@@ -984,51 +995,148 @@ impl App {
             self.setup.start_error = Some(message);
             return;
         }
+        let baseline = run_plan::earlier_accessibility_report(&self.settings.runs_dir(&self.paths), &config);
+        let secrets = self.secrets.clone();
+        let profile = self.session.profile.clone();
+        match self.launch(&binary, &url, secrets, profile, baseline, |_| Ok(config)) {
+            Ok(()) => self.setup.start_error = None,
+            Err(LaunchError::Setup(message)) => self.setup.start_error = Some(message),
+            Err(LaunchError::Spawn(error)) => self.error_dialog(
+                "The crawl could not be started",
+                format!("Windows could not start {}.", binary.display()),
+                Some(error),
+            ),
+        }
+    }
 
+    /// Creates the run folder of a run of `url`, lets `configure` write into it and give the
+    /// configuration, starts the crawler and switches to the Run page.
+    fn launch(
+        &mut self,
+        binary: &Path,
+        url: &str,
+        secrets: SecretValues,
+        profile: Option<String>,
+        accessibility_baseline: Option<PathBuf>,
+        configure: impl FnOnce(&Path) -> std::io::Result<CrawlConfig>,
+    ) -> Result<(), LaunchError> {
         let runs_dir = self.settings.runs_dir(&self.paths);
         let now = chrono::Local::now();
-        let (run_id, run_dir) = match paths::create_run_dir(&runs_dir, &paths::run_id_base(&now, &url)) {
-            Ok(created) => created,
-            Err(error) => {
-                self.setup.start_error = Some(format!(
-                    "The run folder could not be created in {}: {error}",
-                    runs_dir.display()
-                ));
-                return;
-            }
+        let folder_error = |error: std::io::Error| {
+            LaunchError::Setup(format!(
+                "The run folder could not be created in {}: {error}",
+                runs_dir.display()
+            ))
         };
+        let (run_id, run_dir) =
+            paths::create_run_dir(&runs_dir, &paths::run_id_base(&now, url)).map_err(folder_error)?;
+        let config = configure(&run_dir).map_err(|error| {
+            remove_dir_quietly(&run_dir);
+            folder_error(error)
+        })?;
         let plan = run_plan::build_plan(
             &config,
             &self.schema,
-            &self.secrets,
+            &secrets,
             &RunPaths {
                 run_id,
                 run_dir: run_dir.clone(),
                 http_cache_dir: self.paths.http_cache_dir(),
                 ai_cache_dir: self.paths.ai_cache_dir(),
-                config_file,
+                config_file: self.paths.empty_config_file(),
+                accessibility_baseline,
             },
         );
         if let Err(message) = plan.validate() {
             remove_dir_quietly(&run_dir);
-            self.setup.start_error = Some(message);
+            return Err(LaunchError::Setup(message));
+        }
+        let request = runner::RunRequest::from_plan(binary.to_path_buf(), &plan);
+        let waker = self.waker.clone();
+        let handle = runner::start(request, move || waker.wake()).map_err(|error| {
+            remove_dir_quietly(&run_dir);
+            LaunchError::Spawn(error.to_string())
+        })?;
+        self.attach_run(Box::new(handle), plan, config, profile, now);
+        if let Some(run) = &mut self.current_run {
+            run.secrets = secrets;
+        }
+        Ok(())
+    }
+
+    /// *Check again* on the Accessibility tab: a run of its own of the pages and documents of an
+    /// issue (all problems without one), compared with the report shown now.
+    pub fn recheck_accessibility(&mut self, issue: Option<&str>) {
+        let Some(binary) = self.crawler.path().map(Path::to_path_buf) else {
+            self.toasts
+                .error("The crawler program (siteone-crawler.exe) was not found.");
+            return;
+        };
+        let past = match (&self.viewed_run, &self.past_run) {
+            (ViewedRun::Past { .. }, Some(past)) => Some(past),
+            _ => None,
+        };
+        let source = match past {
+            Some(PastRun {
+                load: PastLoad::Ready(data),
+                ..
+            }) => Some((
+                &data.record.config,
+                SecretValues::default(),
+                &data.record.profile,
+                &data.accessibility,
+                &data.state,
+            )),
+            Some(_) => None,
+            None => self.current_run.as_ref().map(|run| {
+                let secrets = run.secrets.clone();
+                (&run.config, secrets, &run.profile, &run.accessibility, &run.state)
+            }),
+        };
+        let Some((config, mut secrets, profile, AccessibilityLoad::Loaded(doc), state)) = source else {
+            return;
+        };
+        let missing = past
+            .map(|past| past.run_dir.clone())
+            .and_then(|dir| self.retry_missing(&dir));
+        let recheck = doc.recheck(issue);
+        let baseline = accessibility::artifact_path(state, accessibility::KIND_JSON);
+        let mut run_config = config.clone();
+        // A run of a list starts at its first address and has none of its own.
+        run_config.url = lifecycle::site_url(state, &config.url);
+        let profile = profile.clone();
+        if let Some(missing) = missing {
+            self.error_dialog(
+                "These pages cannot be checked again from here",
+                "The run used access data that History does not keep. Use Run again and enter it in Setup.",
+                Some(missing),
+            );
             return;
         }
-        let request = runner::RunRequest::from_plan(binary.clone(), &plan);
-        let waker = self.waker.clone();
-        match runner::start(request, move || waker.wake()) {
-            Ok(handle) => {
-                self.setup.start_error = None;
-                self.attach_run(Box::new(handle), plan, config, now);
+        let Some((url, own_site)) = accessibility::recheck_start(&run_config, &recheck) else {
+            return;
+        };
+        if !own_site {
+            // They are for the site of the run, and the crawler would send them where it starts.
+            secrets = SecretValues::default();
+        }
+        let schema = self.schema.clone();
+        let configure = |run_dir: &Path| {
+            let list = run_dir.join(accessibility::recheck_file(issue));
+            std::fs::write(&list, recheck.urls.join("\n"))?;
+            Ok(accessibility::recheck_config(&run_config, &schema, &recheck, &list))
+        };
+        match self.launch(&binary, &url, secrets, profile, baseline, configure) {
+            Ok(()) => {
+                if let Some(run) = &self.current_run {
+                    self.run_ui.show_accessibility(&run.plan.run_dir, issue);
+                }
             }
-            Err(error) => {
-                remove_dir_quietly(&run_dir);
-                self.error_dialog(
-                    "The crawl could not be started",
-                    format!("Windows could not start {}.", binary.display()),
-                    Some(error.to_string()),
-                );
-            }
+            Err(LaunchError::Setup(error) | LaunchError::Spawn(error)) => self.error_dialog(
+                "The check could not be started",
+                "The pages were not checked again.",
+                Some(error),
+            ),
         }
     }
 

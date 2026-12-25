@@ -283,6 +283,7 @@ const ISSUES: &[(&str, &str)] = &[
         "Markdown export could not store a file",
     ),
     ("markdown-combine-error", "Single-file Markdown failed"),
+    ("accessibility-report-failed", "Accessibility report failed"),
 ];
 
 /// Pulls the path out of a summary message.
@@ -323,8 +324,8 @@ pub fn emit_issue(code: &str, text: &str) {
     });
 }
 
-/// Reports a file an AI exporter wrote. The AI exporters announce their files themselves, one
-/// event per file, because their summary lines name several files at once.
+/// Reports a file an AI exporter or the accessibility exporter wrote. They announce their files
+/// themselves, one event per file, because their summary lines name several files at once.
 pub fn emit_ai_artifact(kind: &'static str, label: &'static str, path: &Path) {
     if !is_enabled() {
         return;
@@ -358,6 +359,7 @@ fn code_to_kind(code: &str) -> &'static str {
         c if c.starts_with("mail") => "mail",
         c if c.starts_with("offline") => "offline",
         c if c.starts_with("markdown") => "markdown",
+        c if c.starts_with("accessibility") => "accessibility",
         _ => "other",
     }
 }

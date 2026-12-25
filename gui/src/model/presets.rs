@@ -113,7 +113,7 @@ mod tests {
     fn every_wizard_preset_converts_cleanly_and_validates() {
         let schema = OptionSchema::load();
         let presets = presets(&schema);
-        assert_eq!(presets.len(), 11);
+        assert_eq!(presets.len(), 12);
         for preset in PRESETS {
             let mut state = WizardState::from_preset(preset);
             state.url = "https://example.com/".to_string();

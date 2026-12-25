@@ -7,7 +7,7 @@ SiteOne Crawler is a powerful and easy-to-use **website analyzer, cloner, and co
 **Discover the SiteOne Crawler advantage:**
 
 *   **Run Anywhere:** Single native binary for **🪟 Windows**, **🍎 macOS**, and **🐧 Linux** (x64 & arm64). No runtime dependencies.
-*   **Work Your Way:** Launch the binary without arguments for an **interactive wizard** 🧙 with 11 preset modes, use the extensive **command-line interface** 📟 ([releases](https://github.com/janreges/siteone-crawler/releases), [▶️ video](https://www.youtube.com/watch?v=25T_yx13naA&list=PL9mElgTe-s1Csfg0jXWmDS0MHFN7Cpjwp)) for automation and power, or enjoy the intuitive **desktop GUI application** 💻 ([GUI app](https://github.com/janreges/siteone-crawler-gui), [▶️ video](https://www.youtube.com/watch?v=rFW8LNEVNdw)) for visual control.
+*   **Work Your Way:** Launch the binary without arguments for an **interactive wizard** 🧙 with 12 preset modes, use the extensive **command-line interface** 📟 ([releases](https://github.com/janreges/siteone-crawler/releases), [▶️ video](https://www.youtube.com/watch?v=25T_yx13naA&list=PL9mElgTe-s1Csfg0jXWmDS0MHFN7Cpjwp)) for automation and power, or enjoy the intuitive **desktop GUI application** 💻 ([GUI app](https://github.com/janreges/siteone-crawler-gui), [▶️ video](https://www.youtube.com/watch?v=rFW8LNEVNdw)) for visual control.
 *   **Rich Output Formats:** Interactive **HTML audit report** 📊 with sortable tables and quality scoring (0.0-10.0) (see [nextjs.org sample](https://crawler.siteone.io/html/2024-08-23/forever/cl8xw4r-fdag8wg-44dd.html)), detailed **JSON** for programmatic consumption, and human-readable **text** for terminal. Send HTML reports directly to your inbox via **built-in SMTP mailer** 📧.
 *   **CI/CD Integration:** Built-in **quality gate** (`--ci`) with configurable thresholds — exit code 10 on failure enables automated deployment blocking. Also useful for **cache warming** — crawling the entire site after deployment populates your reverse proxy/CDN cache.
 *   **Offline & Markdown Power:** Create complete **offline clones** 💾 for browsing without a server ([nextjs.org clone](https://crawler.siteone.io/examples-exports/nextjs.org/)) or convert entire websites into clean **Markdown** 📝 — perfect for backups, documentation, or feeding content to AI models ([examples](https://github.com/janreges/siteone-crawler-markdown-examples/)).
@@ -64,6 +64,7 @@ GIF animation of the crawler in action (also available as a [▶️ video](https
         + [CI/CD settings](#cicd-settings)
         + [🤖 AI assistant (optional)](#-ai-assistant-optional-1)
         + [🌐 Browser rendering (optional)](#-browser-rendering-optional-1)
+        + [♿ Accessibility audit (optional)](#-accessibility-audit-optional)
 - [🏆 Quality Scoring](#-quality-scoring)
 - [🔄 CI/CD Integration](#-cicd-integration)
 - [📄 Output Examples](#-output-examples)
@@ -93,6 +94,8 @@ In short, the main benefits can be summarized in these points:
 - **🗺️ Sitemap generator** - allows you to generate `sitemap.xml` and `sitemap.txt` files with a list of all pages on your
   website
 - **🏆 Quality scoring** - automatic quality scoring (0.0-10.0) across 5 categories: Performance, SEO, Security, Accessibility, Best Practices
+- **♿ Accessibility audit** - checks pages in a real browser and PDF documents against WCAG 2.0 to 2.2 (ADA,
+  Section 508, EN 301 549) and writes a report that says why each issue matters and how to fix it
 - **🔄 CI/CD quality gate** - configurable thresholds with exit code 10 on failure for automated pipelines; also
   useful as a **post-deployment cache warmer** for reverse proxies and CDNs
 
@@ -393,7 +396,7 @@ cargo build --release --target x86_64-unknown-linux-musl
 ### Interactive wizard
 
 Run the binary **without any arguments** and an interactive wizard will guide you through the
-configuration. Choose from 11 preset modes, enter the target URL, fine-tune settings with
+configuration. Choose from 12 preset modes, enter the target URL, fine-tune settings with
 arrow keys, and the crawler starts immediately — no need to remember CLI flags.
 
 ```
@@ -408,6 +411,7 @@ arrow keys, and the crawler starts immediately — no need to remember CLI flags
   Single Page                Deep analysis of a single URL — SEO, security, performance
   Large Site Crawl           High-throughput HTML-only crawl for large sites (100k+ pages)
   Sitemap Generator          Crawl pages only and write XML and TXT sitemap files
+  Accessibility Audit        WCAG, ADA and Section 508 checks with fixes for each issue
   Custom                     Start from defaults and configure every option manually
   ──────────────────────────────────────
   Browse offline export      Serve a previously exported offline site via HTTP
@@ -827,6 +831,8 @@ Convert a local HTML file to clean Markdown without crawling. Uses the same conv
 | `--ci-max-criticals=<int>` | Maximum number of critical analysis findings allowed. Default is `0`. |
 | `--ci-max-warnings=<int>` | Maximum number of warning analysis findings allowed. Not checked by default. |
 | `--ci-max-avg-response=<val>` | Maximum average response time in seconds. Not checked by default. |
+| `--ci-max-accessibility-critical=<int>` | Maximum number of critical accessibility issues allowed (requires `--accessibility-audit`). An issue counts once, however many pages have it. Not checked by default. |
+| `--ci-max-accessibility-serious=<int>` | The same for serious accessibility issues. Not checked by default. |
 | `--ci-min-pages=<int>` | Minimum number of HTML pages that must be found. Default is `10`. |
 | `--ci-min-assets=<int>` | Minimum number of assets (JS, CSS, images, fonts) that must be found. Default is `10`. |
 | `--ci-min-documents=<int>` | Minimum number of documents (PDF, etc.) that must be found. Default is `0` (not checked). |
@@ -966,6 +972,62 @@ expose no reject control, and the heuristic may occasionally hide a legitimate s
 element that merely mentions cookies/privacy.
 
 Captured console/JS/network/security diagnostics appear in a "Browser issues" table and are also exposed (size-bounded) to the AI assistant via the `{{browser_diagnostics}}` placeholder in `--ai-prompt` / `--ai-prompt-file` (the `custom` AI action) — e.g. ask the model to triage the console/network errors.
+
+### ♿ Accessibility audit (optional)
+
+Checks every page in a real browser, and every PDF on the crawled hosts, for barriers that keep people with disabilities
+from using it. The report groups the findings into issues and says for each one why it matters, how to fix it, how to
+check the fix and which WCAG criterion it belongs to, with the code of every place and pictures of examples.
+
+```bash
+# Pages and PDF documents against WCAG 2.2 Level AA, the newest standard, which includes the older ones
+./siteone-crawler --url=https://my.domain.tld --accessibility-audit
+
+# What the ADA (Title II) and the EU standard EN 301 549 ask for: WCAG 2.1 Level AA
+./siteone-crawler --url=https://my.domain.tld --accessibility-audit --accessibility-standard=wcag21aa
+
+# Only the PDF documents (needs no browser)
+./siteone-crawler --url=https://my.domain.tld --accessibility-audit --accessibility-scope=documents
+
+# Check only the pages of a list again after a fix and see what is fixed and what is new
+./siteone-crawler --url-list=pages.txt --single-page --accessibility-audit \
+  --accessibility-baseline=tmp/accessibility.my-domain-tld.2026-12-25.json
+
+# Fail a pipeline on any critical issue
+./siteone-crawler --url=https://my.domain.tld --accessibility-audit --ci --ci-max-accessibility-critical=0
+```
+
+The report is written as `accessibility.<host>.<run-id>.html`, `.json` and `.csv` (one row for each issue, place and
+page). The Accessibility tab of the main HTML report shows a short version. The desktop app has the same audit with
+ready-made choices, a page of results and a *Check again* button for single issues.
+
+With the audit, the Accessibility score and the summary come from it and no longer from the findings in the HTML source,
+such as `pages-without-lang`, so `--ci-fail-on-code` does not see those codes; use the two CI limits of the audit instead.
+A scan of documents only, or with `--accessibility-checks`, leaves the score and the codes as they are.
+
+| Option | Default | Meaning |
+|--------|---------|---------|
+| `--accessibility-audit` | off | Run the audit. Turns on `--browser`, unless only documents are checked. Cached responses are not used, unless `--http-cache-ttl` is set. |
+| `--accessibility-standard=<s>` | `wcag22aa` | `wcag22aa`, `wcag22a`, `wcag21aa` (ADA Title II, EN 301 549), `wcag21a`, `wcag20aa` (Section 508) or `wcag20a`. |
+| `--accessibility-scope=<s>` | `all` | `all` (pages and PDF documents), `pages` or `documents`. Pages are always crawled, to find the documents. |
+| `--accessibility-checks=<list>` | all | Checks of pages to run: `media`, `forms`, `structure`, `visual` (contrast, zoom, size), `keyboard`, `aria`, or ids of single rules such as `color-contrast`. |
+| `--accessibility-ignore=<list>` | none | Ids of rules to leave out. The ids are in the JSON and CSV report. |
+| `--accessibility-recommendations` | on | Also report good practice that no standard asks for. It never counts for the score. |
+| `--accessibility-interaction-pages=<n>` | 40 | Largest number of pages that are also checked with the Tab key, at 400 % zoom and with wider text spacing (about a second per page). `0` turns these checks off. |
+| `--accessibility-report-dir=<dir>` | `tmp` | Directory for the report files. |
+| `--accessibility-baseline=<file>` | newest report in the report directory that covers the same site and checks | JSON file of an earlier report to compare with. |
+
+Three kinds of findings are kept apart. **Problems** are certain failures of the standard, and only they count for the
+score. **To check by hand** lists places where a person has to decide. **Recommendations** are good practice beyond the
+standard.
+
+> **What the audit can and cannot say:** automatic checks find many barriers, but not all of them. No tool can prove that
+> a site conforms to WCAG or to a law. The report lists the criteria that need a check by hand.
+
+The checks are those of [axe-core](https://github.com/dequelabs/axe-core) plus the crawler's own for the keyboard, zoom,
+text spacing, unclear link texts and PDF documents. Pages are checked as an anonymous visitor sees them: the browser does
+not send `--header`, and pages that ask for `--http-auth` cannot be checked at all. PDF documents on other hosts, such as
+a CDN, are checked once their host is added with `--allowed-domain-for-crawling`; the report says how many were left out.
 
 ### 🤖 AI assistant (optional)
 
@@ -1323,7 +1385,7 @@ The crawler automatically calculates a quality score (0.0-10.0) across 5 weighte
 | **Performance** | 20% | Response times, slow URLs |
 | **SEO** | 20% | Missing H1, title uniqueness, meta descriptions, 404s, redirects |
 | **Security** | 25% | SSL/TLS certificates (incl. expiry within 14 days), security headers, unsafe protocols, insecure cipher suites |
-| **Accessibility** | 20% | Lang attribute, image alt text, form labels, unnamed links/buttons, main landmark, HTML structure (duplicate ids, broken ARIA references), heading levels |
+| **Accessibility** | 20% | Lang attribute, image alt text, form labels, unnamed links/buttons, main landmark, HTML structure (duplicate ids, broken ARIA references), heading levels. With `--accessibility-audit`: the problems of the audit, by impact and share of pages |
 | **Best Practices** | 15% | Duplicate/large SVGs, deep DOM, Brotli/WebP support |
 
 The overall score is a weighted average of all categories. Scores are displayed in a colored box in the console output and included in JSON and HTML report outputs.
@@ -1455,6 +1517,9 @@ rules against automated access detailed in their robots.txt.
 **The author is not responsible for any consequences caused by inappropriate use or deliberate misuse of this tool.**
 
 ## 📜 License
+
+The accessibility audit contains [axe-core](https://github.com/dequelabs/axe-core) by Deque Systems under the
+Mozilla Public License 2.0, see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 This work is licensed under a [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT) license.
 

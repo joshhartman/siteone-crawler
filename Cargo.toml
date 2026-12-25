@@ -71,6 +71,7 @@ futures = { version = "0.3", optional = true }
 # Optional: assemble page screenshots into GIF/MP4 animations (see --screenshots-animation).
 # Behind the `browser` feature so the lean build is unaffected. Scoped features keep it small.
 image = { version = "0.25", optional = true, default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+lopdf = { version = "0.48.0", default-features = false }
 
 [features]
 # Browser rendering is ON by default so the shipped binaries can drive a real browser
@@ -118,6 +119,7 @@ assets = [
     ["target/release/siteone-crawler", "usr/bin/", "755"],
     ["README.md", "usr/share/doc/siteone-crawler/", "644"],
     ["LICENSE", "usr/share/doc/siteone-crawler/", "644"],
+    ["THIRD-PARTY-NOTICES.md", "usr/share/doc/siteone-crawler/", "644"],
 ]
 
 [package.metadata.deb.variants.static]
@@ -137,4 +139,5 @@ assets = [
     { source = "target/release/siteone-crawler", dest = "/usr/bin/siteone-crawler", mode = "0755" },
     { source = "README.md", dest = "/usr/share/doc/siteone-crawler/README.md", mode = "0644" },
     { source = "LICENSE", dest = "/usr/share/doc/siteone-crawler/LICENSE", mode = "0644" },
+    { source = "THIRD-PARTY-NOTICES.md", dest = "/usr/share/doc/siteone-crawler/THIRD-PARTY-NOTICES.md", mode = "0644" },
 ]

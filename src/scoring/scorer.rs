@@ -23,7 +23,7 @@ pub fn calculate_scores(summary: &Summary, basic_stats: &BasicStats) -> QualityS
         score_performance(summary, basic_stats),
         score_seo(summary, basic_stats),
         score_security(summary),
-        score_accessibility(summary),
+        score_accessibility(summary, basic_stats),
         score_best_practices(summary),
     ];
 
@@ -370,7 +370,12 @@ fn score_security(summary: &Summary) -> CategoryScore {
     build_category("Security", "security", 0.25, deductions)
 }
 
-fn score_accessibility(summary: &Summary) -> CategoryScore {
+fn score_accessibility(summary: &Summary, stats: &BasicStats) -> CategoryScore {
+    // The audit of the rendered pages knows more than the findings from the HTML source below.
+    if let Some(deductions) = stats.accessibility.as_ref().and_then(|audit| audit.deductions.clone()) {
+        return build_category("Accessibility", "accessibility", 0.20, deductions);
+    }
+
     let mut deductions = Vec::new();
     let mut per_url_total = 0.0;
 
@@ -675,6 +680,7 @@ fn round1(v: f64) -> f64 {
 mod tests {
     use super::*;
     use crate::components::summary::item::Item;
+    use crate::output::output::AccessibilityStats;
     use crate::scoring::quality_score::score_label;
 
     fn make_empty_summary() -> Summary {
@@ -927,6 +933,30 @@ mod tests {
             "expected 10 - 0.5 = 9.5, got {}",
             security.score
         );
+    }
+
+    #[test]
+    fn the_accessibility_audit_replaces_the_findings_of_the_html_source() {
+        let summary = make_summary_with_items(vec![("pages-without-lang", ItemStatus::Critical)]);
+        let score = |audit: Option<Vec<Deduction>>| {
+            let stats = BasicStats {
+                accessibility: Some(AccessibilityStats {
+                    deductions: audit,
+                    ..Default::default()
+                }),
+                ..make_basic_stats()
+            };
+            let scores = calculate_scores(&summary, &stats);
+            let category = scores.categories.iter().find(|c| c.code == "accessibility");
+            category.map(|c| c.score).unwrap()
+        };
+        assert_eq!(score(Some(Vec::new())), 10.0);
+        assert_eq!(
+            score(Some(vec![Deduction::new("Images without text".to_string(), 3.0)])),
+            7.0
+        );
+        // An audit of documents only says nothing about the pages.
+        assert!(score(None) < 10.0);
     }
 
     #[test]

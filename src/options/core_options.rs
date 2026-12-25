@@ -33,6 +33,7 @@ pub const GROUP_CI_CD_SETTINGS: &str = "ci-cd-settings";
 pub const GROUP_SERVER_SETTINGS: &str = "server-settings";
 pub const GROUP_AI_SETTINGS: &str = "ai-settings";
 pub const GROUP_BROWSER: &str = "browser-settings";
+pub const GROUP_ACCESSIBILITY: &str = "accessibility-settings";
 
 /// Result storage type
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -256,6 +257,8 @@ pub struct CoreOptions {
     pub ci_max_5xx: i64,
     pub ci_max_criticals: i64,
     pub ci_max_warnings: Option<i64>,
+    pub ci_max_accessibility_critical: Option<i64>,
+    pub ci_max_accessibility_serious: Option<i64>,
     pub ci_max_avg_response: Option<f64>,
     pub ci_min_pages: i64,
     pub ci_min_assets: i64,
@@ -347,6 +350,18 @@ pub struct CoreOptions {
     pub browser_render_all: bool,
     pub browser_auto_scroll: bool,
     pub browser_auto_download: bool,
+
+    // accessibility audit (nothing runs unless accessibility_audit, which turns on browser_enabled
+    // to check pages)
+    pub accessibility_audit: bool,
+    pub accessibility_standard: String,
+    pub accessibility_scope: String,
+    pub accessibility_checks: Vec<String>,
+    pub accessibility_ignore: Vec<String>,
+    pub accessibility_recommendations: bool,
+    pub accessibility_interaction_pages: i64,
+    pub accessibility_report_dir: String,
+    pub accessibility_baseline: Option<String>,
 
     // screenshot settings (browser mode only)
     pub screenshots: bool,
@@ -568,6 +583,8 @@ impl CoreOptions {
             ci_max_5xx: 0,
             ci_max_criticals: 0,
             ci_max_warnings: None,
+            ci_max_accessibility_critical: None,
+            ci_max_accessibility_serious: None,
             ci_max_avg_response: None,
             ci_min_pages: 10,
             ci_min_assets: 10,
@@ -641,6 +658,17 @@ impl CoreOptions {
             browser_render_all: false,
             browser_auto_scroll: true,
             browser_auto_download: false,
+
+            // accessibility audit
+            accessibility_audit: false,
+            accessibility_standard: "wcag22aa".to_string(),
+            accessibility_scope: "all".to_string(),
+            accessibility_checks: Vec::new(),
+            accessibility_ignore: Vec::new(),
+            accessibility_recommendations: true,
+            accessibility_interaction_pages: 40,
+            accessibility_report_dir: "tmp".to_string(),
+            accessibility_baseline: None,
 
             // screenshot settings
             screenshots: false,
@@ -1019,12 +1047,39 @@ impl CoreOptions {
             }
         }
 
+        // The accessibility audit examines rendered pages, so it turns the browser on by itself.
+        if core.accessibility_audit {
+            let selection = crate::accessibility::selection::Selection::new(&core).map_err(CrawlerError::Config)?;
+            if selection.scope.pages() {
+                if !core.browser_enabled && options.is_explicitly_set("browserEnabled") {
+                    return Err(CrawlerError::Config(
+                        "--accessibility-audit needs a browser and cannot be combined with --browser=false. To check only PDF documents, which needs none, add --accessibility-scope=documents.".to_string(),
+                    ));
+                }
+                core.browser_enabled = true;
+            } else if core.disable_files || core.disable_all_assets {
+                return Err(CrawlerError::Config(
+                    "--accessibility-scope=documents checks PDF documents and cannot be combined with --disable-files or --disable-all-assets."
+                        .to_string(),
+                ));
+            }
+            // A repaired page or document must not be judged by its old copy in the cache.
+            if !options.is_explicitly_set("httpCacheTtl") {
+                core.http_cache_ttl = Some(0);
+            }
+        } else if core.ci_max_accessibility_critical.is_some() || core.ci_max_accessibility_serious.is_some() {
+            return Err(CrawlerError::Config(
+                "--ci-max-accessibility-critical and --ci-max-accessibility-serious require --accessibility-audit."
+                    .to_string(),
+            ));
+        }
+
         // Browser mode requires the `browser` feature to be compiled in. Reject it here (config
         // error, exit 101) instead of only at runtime.
         #[cfg(not(feature = "browser"))]
         if core.browser_enabled {
             return Err(CrawlerError::Config(
-                "--browser requires a browser-enabled build (compile with `--features browser`, or use a browser-enabled release artifact).".to_string(),
+                "--browser and --accessibility-audit require a browser-enabled build (compile with `--features browser`, or use a browser-enabled release artifact).".to_string(),
             ));
         }
 
@@ -1956,6 +2011,16 @@ impl CoreOptions {
                     self.ci_max_warnings = Some(n);
                 }
             }
+            "ciMaxAccessibilityCritical" => {
+                if let Some(n) = value.as_int() {
+                    self.ci_max_accessibility_critical = Some(n);
+                }
+            }
+            "ciMaxAccessibilitySerious" => {
+                if let Some(n) = value.as_int() {
+                    self.ci_max_accessibility_serious = Some(n);
+                }
+            }
             "ciMaxAvgResponse" => {
                 if let Some(n) = value.as_float() {
                     self.ci_max_avg_response = Some(n);
@@ -2320,6 +2385,49 @@ impl CoreOptions {
                 if let Some(b) = value.as_bool() {
                     self.browser_auto_download = b;
                 }
+            }
+            "accessibilityAudit" => {
+                if let Some(b) = value.as_bool() {
+                    self.accessibility_audit = b;
+                }
+            }
+            "accessibilityStandard" => {
+                if let Some(s) = value.as_str() {
+                    self.accessibility_standard = s.trim().to_lowercase();
+                }
+            }
+            "accessibilityScope" => {
+                if let Some(s) = value.as_str() {
+                    self.accessibility_scope = s.trim().to_lowercase();
+                }
+            }
+            "accessibilityChecks" => {
+                if let Some(arr) = value.as_array() {
+                    self.accessibility_checks = arr.clone();
+                }
+            }
+            "accessibilityIgnore" => {
+                if let Some(arr) = value.as_array() {
+                    self.accessibility_ignore = arr.clone();
+                }
+            }
+            "accessibilityRecommendations" => {
+                if let Some(b) = value.as_bool() {
+                    self.accessibility_recommendations = b;
+                }
+            }
+            "accessibilityInteractionPages" => {
+                if let Some(n) = value.as_int() {
+                    self.accessibility_interaction_pages = n;
+                }
+            }
+            "accessibilityReportDir" => {
+                if let Some(s) = value.as_str() {
+                    self.accessibility_report_dir = s.to_string();
+                }
+            }
+            "accessibilityBaseline" => {
+                self.accessibility_baseline = value.as_str().map(str::to_string);
             }
             "screenshots" => {
                 if let Some(b) = value.as_bool() {
@@ -3523,6 +3631,16 @@ pub fn get_options() -> Options {
                 None,
             ),
             CrawlerOption::new(
+                "--ci-max-accessibility-critical", None, "ciMaxAccessibilityCritical", OptionType::Int, false,
+                "Maximum number of critical accessibility issues allowed (requires --accessibility-audit). Issues are counted once each, not per page.",
+                None, true, false, None,
+            ),
+            CrawlerOption::new(
+                "--ci-max-accessibility-serious", None, "ciMaxAccessibilitySerious", OptionType::Int, false,
+                "Maximum number of serious accessibility issues allowed (requires --accessibility-audit). Issues are counted once each, not per page.",
+                None, true, false, None,
+            ),
+            CrawlerOption::new(
                 "--ci-max-avg-response",
                 None,
                 "ciMaxAvgResponse",
@@ -4078,6 +4196,64 @@ pub fn get_options() -> Options {
         ],
     ));
 
+    // -------------------------------------------------------------------------
+    // Accessibility audit options (nothing runs unless --accessibility-audit is set)
+    // -------------------------------------------------------------------------
+    options.add_group(OptionGroup::new(
+        GROUP_ACCESSIBILITY,
+        "Accessibility audit options",
+        vec![
+            CrawlerOption::new(
+                "--accessibility-audit", None, "accessibilityAudit", OptionType::Bool, false,
+                "Check every page (rendered in Chromium, turns on --browser) and every PDF on the crawled hosts for accessibility problems and write a report with the reason, the fix and a picture for each issue, as HTML, JSON and CSV. One run covers WCAG, the ADA, Section 508 and EN 301 549. Cached responses are not used unless --http-cache-ttl is set.",
+                Some("false"), false, false, None,
+            ),
+            CrawlerOption::new(
+                "--accessibility-standard", None, "accessibilityStandard", OptionType::String, false,
+                "Standard to check against: `wcag22aa`, `wcag22a`, `wcag21aa` (ADA Title II), `wcag21a`, `wcag20aa` (Section 508), or `wcag20a`. A newer version includes the older ones.",
+                Some("wcag22aa"), false, false, None,
+            ),
+            CrawlerOption::new(
+                "--accessibility-scope", None, "accessibilityScope", OptionType::String, false,
+                "What to check: `all` (pages and PDF documents), `pages`, or `documents` (only PDF documents, which needs no browser; pages are still crawled to find them).",
+                Some("all"), false, false, None,
+            ),
+            CrawlerOption::new(
+                "--accessibility-checks", None, "accessibilityChecks", OptionType::String, true,
+                "Checks of pages to run, separated by commas: `media`, `forms`, `structure`, `visual` (contrast, zoom, size), `keyboard`, `aria`, or ids of single rules, e.g. `color-contrast`. The default runs all.",
+                None, true, true, None,
+            ),
+            CrawlerOption::new(
+                "--accessibility-ignore", None, "accessibilityIgnore", OptionType::String, true,
+                "Ids of rules to leave out, separated by commas, e.g. `color-contrast`. The ids are in the JSON and CSV report.",
+                None, true, true, None,
+            ),
+            CrawlerOption::new(
+                "--accessibility-recommendations", None, "accessibilityRecommendations", OptionType::Bool, false,
+                "Also report good practice that no standard asks for. It never counts for the score.",
+                Some("true"), false, false, None,
+            ),
+            CrawlerOption::new(
+                "--accessibility-interaction-pages", None, "accessibilityInteractionPages", OptionType::Int, false,
+                "Largest number of pages that are also checked with the keyboard, at 400 % zoom and with wider text spacing, which takes about a second per page. The pages are a sample of every kind of page, or simply the first ones of --url-list. `0` turns these checks off.",
+                Some("40"), false, false, Some(vec!["0".to_string(), "10000".to_string()]),
+            ),
+            {
+                let prefix = default_output_prefix();
+                CrawlerOption::new(
+                    "--accessibility-report-dir", None, "accessibilityReportDir", OptionType::Dir, false,
+                    "Directory for the accessibility report. Filenames include a unique run ID and are never silently overwritten.",
+                    Some(&prefix), false, false, None,
+                )
+            },
+            CrawlerOption::new(
+                "--accessibility-baseline", None, "accessibilityBaseline", OptionType::File, false,
+                "JSON file of an earlier accessibility report, to show what is new and what was fixed since. Defaults to the newest report in --accessibility-report-dir that covers the same site and checks.",
+                None, true, false, None,
+            ),
+        ],
+    ));
+
     options
 }
 
@@ -4570,6 +4746,8 @@ mod tests {
             ci_max_5xx: 0,
             ci_max_criticals: 0,
             ci_max_warnings: None,
+            ci_max_accessibility_critical: None,
+            ci_max_accessibility_serious: None,
             ci_max_avg_response: None,
             ci_min_pages: 10,
             ci_min_assets: 10,
@@ -4643,6 +4821,17 @@ mod tests {
             browser_render_all: false,
             browser_auto_scroll: true,
             browser_auto_download: false,
+
+            // accessibility audit
+            accessibility_audit: false,
+            accessibility_standard: "wcag22aa".to_string(),
+            accessibility_scope: "all".to_string(),
+            accessibility_checks: Vec::new(),
+            accessibility_ignore: Vec::new(),
+            accessibility_recommendations: true,
+            accessibility_interaction_pages: 40,
+            accessibility_report_dir: "tmp".to_string(),
+            accessibility_baseline: None,
 
             // screenshot settings
             screenshots: false,
@@ -4731,7 +4920,7 @@ mod tests {
         let group = options.get_group(GROUP_CI_CD_SETTINGS);
         assert!(group.is_some());
         let group = group.unwrap();
-        assert_eq!(group.options.len(), 21);
+        assert_eq!(group.options.len(), 23);
     }
 
     // ---- Duration parsing tests ----
@@ -5236,7 +5425,7 @@ mod tests {
                 .values()
                 .map(|group| group.options.len())
                 .sum::<usize>(),
-            227
+            238
         );
     }
 
@@ -5335,6 +5524,83 @@ mod tests {
             error.to_string().contains("Invalid --sitemap-changefreq 'sometimes'"),
             "{error}"
         );
+    }
+
+    #[cfg(feature = "browser")]
+    #[test]
+    fn the_accessibility_audit_turns_the_browser_on_and_the_cache_off() {
+        let config = h01_config_file();
+        let parse = |args: &[&str]| parse_argv(&h01_argv(&config, args));
+        assert!(!parse(&[]).unwrap().browser_enabled);
+        let core = parse(&["--accessibility-audit"]).unwrap();
+        assert!(core.accessibility_audit && core.browser_enabled);
+        assert_eq!(core.accessibility_standard, "wcag22aa");
+        assert_eq!(core.http_cache_ttl, Some(0));
+        let core = parse(&["--accessibility-audit", "--http-cache-ttl=1h"]).unwrap();
+        assert_eq!(core.http_cache_ttl, Some(3600));
+        let error = parse(&["--accessibility-audit", "--browser=false"]).unwrap_err();
+        assert!(error.to_string().contains("--accessibility-scope=documents"), "{error}");
+        let core = parse(&[
+            "--accessibility-audit",
+            "--accessibility-checks=forms,color-contrast",
+            "--accessibility-ignore=heading-order",
+            "--accessibility-recommendations=false",
+            "--accessibility-interaction-pages=0",
+            "--ci-max-accessibility-critical=0",
+        ])
+        .unwrap();
+        assert_eq!(core.accessibility_checks, ["forms", "color-contrast"]);
+        assert_eq!(core.accessibility_ignore, ["heading-order"]);
+        assert!(!core.accessibility_recommendations);
+        assert_eq!(core.accessibility_interaction_pages, 0);
+        assert_eq!(core.ci_max_accessibility_critical, Some(0));
+    }
+
+    #[test]
+    fn an_audit_of_documents_needs_no_browser() {
+        let config = h01_config_file();
+        let parse = |args: &[&str]| {
+            let audit = ["--accessibility-audit", "--accessibility-scope=documents"];
+            parse_argv(&h01_argv(&config, &[&audit, args].concat()))
+        };
+        assert!(!parse(&[]).unwrap().browser_enabled);
+        assert!(!parse(&["--browser=false"]).unwrap().browser_enabled);
+        assert!(
+            parse(&["--disable-files"])
+                .unwrap_err()
+                .to_string()
+                .contains("--disable-files")
+        );
+    }
+
+    #[test]
+    fn wrong_accessibility_options_are_explained() {
+        let config = h01_config_file();
+        for (args, message) in [
+            (
+                ["--accessibility-audit", "--accessibility-standard=wcag3"],
+                "Use one of: wcag22aa",
+            ),
+            (
+                ["--accessibility-audit", "--accessibility-scope=pdf"],
+                "Use one of: all, pages, documents",
+            ),
+            (
+                ["--accessibility-audit", "--accessibility-checks=colour"],
+                "Invalid --accessibility-checks 'colour'",
+            ),
+            (
+                ["--accessibility-audit", "--accessibility-ignore=forms"],
+                "Invalid --accessibility-ignore 'forms'",
+            ),
+            (
+                ["--ci", "--ci-max-accessibility-serious=0"],
+                "require --accessibility-audit",
+            ),
+        ] {
+            let error = parse_argv(&h01_argv(&config, &args)).unwrap_err().to_string();
+            assert!(error.contains(message), "{args:?}: {error}");
+        }
     }
 
     #[test]

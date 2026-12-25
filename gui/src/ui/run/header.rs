@@ -202,6 +202,11 @@ fn meta_line(ui: &mut Ui, view: &RunView<'_>, actions: &mut Vec<RunAction>) {
 /// What went wrong and what to do next, for the outcomes that need it.
 fn outcome_banner(view: &RunView<'_>) -> Option<(Tone, String)> {
     let message = match &view.outcome {
+        // The crawler's own words name command line options.
+        RunOutcome::Failed { error: Some(error) } if error.contains("no browser found") => (
+            Tone::Danger,
+            "This crawl opens the pages in a browser, and there is none on this computer. Install Chrome, Edge, Brave or Chromium and use Run again. Or let the crawler download one: Setup, All options, --browser-auto-download. An accessibility audit of PDF documents only needs no browser.".to_string(),
+        ),
         RunOutcome::Failed { error } => (
             Tone::Danger,
             format!(

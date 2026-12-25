@@ -36,6 +36,7 @@ use eframe::egui;
 use super::{Action, App, CrawlerStatus, CurrentRun, Page, ViewedRun, confirm, remove_dir_quietly};
 use crate::backend::ansi::AnsiParser;
 use crate::backend::runner::{self, RunMsg};
+use crate::model::accessibility::{self, AccessibilityLoad};
 use crate::model::config::{AI_API_KEY, CrawlConfig};
 use crate::model::console::{Stream, StyledLine};
 use crate::model::history::{self, HEADER_OPTION, RecordedOutcome, RunRecord, RunSummary};
@@ -123,6 +124,7 @@ pub struct PastData {
     pub record: RunRecord,
     pub state: RunState,
     pub result: ResultLoad,
+    pub accessibility: AccessibilityLoad,
     /// Its external links and their stored check.
     pub links: RunLinks,
     /// Its retry queue and retry results (`retries.json`), already merged into `state`.
@@ -220,6 +222,7 @@ impl App {
         handle: Box<dyn ChildControl>,
         plan: RunPlan,
         config: CrawlConfig,
+        profile: Option<String>,
         started_at: chrono::DateTime<chrono::Local>,
     ) {
         // A crawl stops a retry pass; what was not retried stays queued.
@@ -236,13 +239,14 @@ impl App {
             plan,
             config,
             secrets: self.secrets.clone(),
-            profile: self.session.profile.clone(),
+            profile,
             crawler_version,
             started_at,
             started: Instant::now(),
             ended: None,
             result: ResultState::Pending,
             record: RunRecord::default(),
+            accessibility: AccessibilityLoad::default(),
             links: RunLinks::default(),
             retries: RetryState::default(),
             auto_check: false,
@@ -316,6 +320,7 @@ impl App {
         let run_dir = run.plan.run_dir.clone();
         let path = result_path(&run.state, &run.plan.result_json);
         let site_url = site_url(&run.state, &run.config.url);
+        let accessibility_path = accessibility::artifact_path(&run.state, accessibility::KIND_JSON);
         self.history_ui.stale = true;
         self.spawn_task(move || {
             let mut record = record;
@@ -335,6 +340,7 @@ impl App {
                 _ => None,
             };
             let links = RunLinks::load(&run_dir, data, &site_url);
+            let accessibility = accessibility::load(accessibility_path.as_deref());
             // A run deleted from History in the meantime is gone on purpose: no warning.
             let error = error.filter(|_| run_dir.is_dir());
             Box::new(move |app: &mut App| {
@@ -344,6 +350,7 @@ impl App {
                     run.result = ResultState::Ready(result);
                     run.record = record;
                     run.links = links;
+                    run.accessibility = accessibility;
                     app.write_link_report(&run_dir);
                 }
                 app.history_ui.stale = true;
@@ -704,12 +711,14 @@ pub fn load_past_run(run_dir: &Path) -> Result<PastData, String> {
         _ => None,
     };
     let links = RunLinks::load(run_dir, data, &site_url(&state, &record.url));
+    let accessibility = accessibility::load(accessibility::artifact_path(&state, accessibility::KIND_JSON).as_deref());
     let (retries, retry_notice) = RetryState::load(run_dir);
     retries.apply_to_state(&mut state);
     Ok(PastData {
         record,
         state,
         result,
+        accessibility,
         links,
         retries,
         retry_notice,

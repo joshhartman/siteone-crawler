@@ -26,6 +26,7 @@ use crate::analysis::source_domains_analyzer::SourceDomainsAnalyzer;
 
 // Import complex analyzers
 use crate::analysis::accessibility_analyzer::AccessibilityAnalyzer;
+use crate::analysis::accessibility_audit_analyzer::AccessibilityAuditAnalyzer;
 use crate::analysis::best_practice_analyzer::BestPracticeAnalyzer;
 use crate::analysis::security_analyzer::SecurityAnalyzer;
 use crate::analysis::seo_opengraph_analyzer::SeoAndOpenGraphAnalyzer;
@@ -100,6 +101,7 @@ impl Initiator {
     fn register_analyzers(analysis_manager: &mut AnalysisManager, options: &core_options::CoreOptions) {
         // Register all analyzers in alphabetical order
         analysis_manager.register_analyzer(Box::new(AccessibilityAnalyzer::new()));
+        analysis_manager.register_analyzer(Box::new(AccessibilityAuditAnalyzer::new(options)));
         analysis_manager.register_analyzer(Box::new(BestPracticeAnalyzer::new()));
 
         // Browser console diagnostics (active only in --browser mode)

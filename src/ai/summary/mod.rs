@@ -111,6 +111,7 @@ pub async fn run(options: &CoreOptions, status: &Arc<Mutex<Status>>, _output: &A
             total_requests_times_p90: bs.total_requests_times_p90,
             count_by_status: bs.count_by_status.clone(),
             count_by_content_type: bs.count_by_content_type.clone(),
+            accessibility: st.get_accessibility_stats(),
         };
         let scores = scorer::calculate_scores(&summary, &output_stats);
         extract::build_area_inputs(&st, &scores)

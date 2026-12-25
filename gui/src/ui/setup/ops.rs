@@ -324,6 +324,7 @@ fn apply_preset(app: &mut App, index: usize) {
     };
     presets::apply(&mut app.session.config, &preset, &app.schema);
     app.setup.editor.clear();
+    app.setup.custom_audit = false;
     app.setup.start_error = None;
 }
 

@@ -9,7 +9,7 @@ use crate::engine::link_graph::LinkReport;
 use crate::extra_column::ExtraColumn;
 use crate::output::output_type::OutputType;
 use crate::scoring::ci_gate::CiGateResult;
-use crate::scoring::quality_score::QualityScores;
+use crate::scoring::quality_score::{Deduction, QualityScores};
 
 /// Trait for crawler output implementations (text console, JSON, multi-output).
 ///
@@ -130,6 +130,17 @@ pub struct BasicStats {
     pub total_requests_times_p90: f64,
     pub count_by_status: BTreeMap<i32, usize>,
     pub count_by_content_type: BTreeMap<i32, usize>,
+    /// Result of the accessibility audit; `None` without one, or when nothing could be checked.
+    pub accessibility: Option<AccessibilityStats>,
+}
+
+/// What the score and the CI gate need of the accessibility report.
+#[derive(Debug, Clone, Default)]
+pub struct AccessibilityStats {
+    pub critical: usize,
+    pub serious: usize,
+    /// `None` when only documents were checked: they say nothing about the pages of the site.
+    pub deductions: Option<Vec<Deduction>>,
 }
 
 /// Crawler info for the JSON banner output.

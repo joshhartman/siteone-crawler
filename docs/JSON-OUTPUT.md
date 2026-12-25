@@ -655,6 +655,10 @@ Summarizes the results of accessibility checks.
 | `warning` | Count of warning-level findings. |
 | `critical` | Count of critical-level findings. |
 
+With `--accessibility-audit` the table stays as it is. The audit adds its own table `accessibility-audit` (one row per
+issue) and writes a detailed report of its own, whose path is in the summary; see
+[Accessibility audit](../README.md#-accessibility-audit-optional).
+
 ### 5.20. `source-domains` (Source domains)
 
 Provides statistics about the domains from which resources were loaded.
