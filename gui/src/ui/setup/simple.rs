@@ -69,7 +69,7 @@ pub const EXTERNAL_LINKS_TOOLTIP: &str = "After the crawl, the app requests each
 const SCOPE_ROWS_BEFORE_EXTERNAL: usize = 3;
 
 /// What the "Skip cart and action links" switch does (its tooltip; the patterns follow).
-const ACTION_LINKS_TOOLTIP: &str = "The crawler does not request links that change something on the site when they are opened: add to cart, remove from the cart and undo (WooCommerce), log out (WordPress). Each such request can take seconds and adds nothing to a link check. They are not counted either.\n\nAdds these patterns to --ignore-regex, after your own:";
+const ACTION_LINKS_TOOLTIP: &str = "The crawler does not request links that change something on the site when they are opened: add to cart, remove from the cart and undo (WooCommerce), log out (WordPress). Each such request can take seconds and adds nothing to a link check. The run lists them as skipped (Excluded).\n\nAdds these patterns to --ignore-regex, after your own:";
 
 const SPEED: &[Field] = &[
     ("--workers", "Parallel requests", ""),

@@ -81,12 +81,14 @@ fn cart_and_action_links_are_not_requested_and_named_as_not_checked() {
         "{:?}",
         state.urls
     );
-    // The crawler reports them nowhere (not in `skipped`): the app names them, without a count.
+    // The crawler lists them as skipped with the reason "Excluded": the app names them and
+    // gives their number.
     let ResultLoad::Loaded(data) = result else {
         panic!("no result: {result:?}");
     };
-    let skipped = data.table("skipped").map_or(0, |table| table.rows.len());
-    assert_eq!(skipped, 0, "{:?}", data.table("skipped"));
+    let skipped = data.table("skipped").expect("the skipped table");
+    assert_eq!(skipped.rows.len(), ACTION_LINKS.len(), "{skipped:?}");
+    assert!(skipped.rows.iter().all(|row| row[0] == "Excluded"), "{skipped:?}");
     let scope = CrawlScope::from_result(&data);
     assert!(scope.skips_action_links());
     assert!(scope.own_skip_patterns().is_empty());
@@ -98,7 +100,13 @@ fn cart_and_action_links_are_not_requested_and_named_as_not_checked() {
         external_over_cap: 0,
         external_files: 0,
     });
-    assert_eq!(found, [Gap::ActionLinks]);
+    assert_eq!(
+        found,
+        [
+            Gap::ActionLinks,
+            Gap::Skipped("Excluded".to_string(), ACTION_LINKS.len() as u64)
+        ]
+    );
 
     // Off: the same page makes the crawler request every action link.
     let before = server.requests().len();

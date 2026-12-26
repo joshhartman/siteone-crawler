@@ -2,10 +2,10 @@
 //! and limits as the result JSON states them, the answers by kind, and every kind of URL the crawl
 //! or the app's external link check left out — with a count where the data has one.
 //!
-//! The crawler lists the URLs it skipped for another host or for robots.txt (the `skipped` and
-//! `skipped-summary` tables). It does not count the URLs it left out for `--ignore-regex`,
-//! `--max-depth` or `--max-visited-urls`: for those the app says that they were left out, never how
-//! many.
+//! The crawler lists the URLs it skipped (the `skipped` and `skipped-summary` tables): for another
+//! host, for robots.txt, and for the filters and limits of the crawl (reasons `Excluded`, `Max
+//! depth`, `Max URLs`, at most 10,000 URLs each). A crawler before those three reasons does not
+//! count such URLs: for its runs the app says that they were left out, not how many.
 
 use super::config::ACTION_LINK_PATTERNS;
 use super::link_check::{LinkResult, Outcome, REASON_MISTYPED_SCHEME, REASON_OTHER_HOST, cell, column};
@@ -173,9 +173,11 @@ impl Gap {
                 "The crawl stopped at its limit of {} (--max-visited-urls): URLs found after that were not requested.",
                 plural(*limit, "URL")
             ),
-            Gap::ActionLinks => "Cart and action links (add to cart, remove from the cart, log out) were not requested; the crawler does not count them.".to_string(),
+            Gap::ActionLinks => {
+                "Cart and action links (add to cart, remove from the cart, log out) were not requested.".to_string()
+            }
             Gap::SkipPatterns(patterns) => format!(
-                "URLs matching {} (--ignore-regex) were not requested; the crawler does not count them.",
+                "URLs matching {} (--ignore-regex) were not requested.",
                 patterns.join(", ")
             ),
             Gap::Robots(count) => format!(
@@ -192,7 +194,7 @@ impl Gap {
                 "Only the start page was crawled (--single-page): links to other pages were not followed.".to_string()
             }
             Gap::MaxDepth(depth) => format!(
-                "Pages more than {} away from the start page were not crawled (--max-depth); the crawler does not count them.",
+                "Pages more than {} away from the start page were not crawled (--max-depth).",
                 plural(*depth, "link")
             ),
             Gap::Disabled(what) => format!(
@@ -466,7 +468,7 @@ mod tests {
         let texts: Vec<String> = gaps.iter().map(Gap::text).collect();
         assert_eq!(
             texts[0],
-            "Cart and action links (add to cart, remove from the cart, log out) were not requested; the crawler does not count them."
+            "Cart and action links (add to cart, remove from the cart, log out) were not requested."
         );
         assert_eq!(texts[2], "5 URLs disallowed by robots.txt were not requested.");
         assert_eq!(texts[3], "1 URL was skipped by the crawler (Max depth).");

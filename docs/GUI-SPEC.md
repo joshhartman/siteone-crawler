@@ -820,7 +820,7 @@ instead; saved configurations with them keep them as ordinary options.)
 **Skip cart and action links** (Scope, on by default) sets `skip_action_links` (§5.2): the run's
 `--ignore-regex` gets the app's patterns after the user's own, so the command shows them. The note
 beside it reads "add to cart, log out, …"; the tooltip names what is skipped and why (each request
-changes the site, takes seconds and checks nothing), that the crawler does not count them, and the
+changes the site, takes seconds and checks nothing), that the run lists them as skipped, and the
 patterns. The `--ignore-regex` row lists only the user's own patterns; the All options note says
 that the switch adds its patterns after them.
 
