@@ -87,7 +87,8 @@ crawler as it is. Each entry says what the GUI does instead today.
     lie beyond `--max-depth`, or were found after `--max-visited-urls` / `--max-queue-length` were
     reached are dropped without a trace (`Crawler::is_url_suitable_for_queue_static`; the
     `SkippedReason::ExceedsMaxDepth` variant exists but is never recorded). Recording them in the
-    skip list with their own reasons (`Ignore regex`, `Max depth`, `Max URLs`), and stating in the
+    skip list with their own reasons (`Ignore regex`, `Max depth`, `Max URLs`: names confirmed),
+    and stating in the
     result JSON whether a limit cut the crawl short (the manager's `CrawlEnd`, today used only by
     `--ai-geo`), would let *Not checked* give numbers.
     *Today:* the link report's *Not checked* names these gaps without a count, and infers the URL
@@ -319,9 +320,10 @@ crawler as it is. Each entry says what the GUI does instead today.
     *Other:*
     - A page nested about 10,000 elements deep overflows the stack in
       `BestPractice::find_max_depth` (seen in a debug build).
-    - `Cargo.toml` says 2.6.1 while `src/version.rs` has 2.7.0-dev, and `version.rs` has mixed
-      line endings; `ParsedUrl::is_origin_required` and
-      `Crawler::remove_avif_and_webp_support_from_accept_header` are unused.
+    - `src/version.rs` has mixed line endings; `ParsedUrl::is_origin_required` and
+      `Crawler::remove_avif_and_webp_support_from_accept_header` are unused. (`Cargo.toml` at
+      2.6.1 next to 2.7.0-dev in `src/version.rs` is as upstream keeps them between releases:
+      the last release and the version in development.)
 
 ## GUI features not built
 
