@@ -10839,3 +10839,85 @@ fn srcset_candidates_quoted_urls_and_frames_are_requested_as_a_browser_requests_
         [("Not allowed host", "https://frames.example/embed/1", "<iframe src>")]
     );
 }
+
+/// URLs the crawl leaves out for `--ignore-regex`, `--include-regex`, `--max-depth` or
+/// `--max-visited-urls` are listed as skipped with their reason, so a report can say how many
+/// links were not checked and why.
+#[test]
+fn urls_left_out_by_a_filter_or_a_limit_are_listed_as_skipped() {
+    let html = |path: &'static str, body: &str| Route {
+        path,
+        headers: vec![("Content-Type", "text/html; charset=utf-8".to_string())],
+        body: format!("<html><head><title>{path}</title></head><body><h1>{path}</h1>{body}</body></html>").into_bytes(),
+    };
+    let site = || {
+        RecordingServer::start(vec![
+            html(
+                "/",
+                "<a href=\"/a.html\">a</a> <a href=\"/cart?add-to-cart=5\">buy</a> <a href=\"/cart?add-to-cart=5\">buy again</a> \
+                 <a href=\"/x/y/z/deep.html\">deep</a> <a href=\"/b.html\">b</a> <a href=\"/c.html\">c</a>",
+            ),
+            html("/a.html", "<a href=\"/\">home</a>"),
+            html("/b.html", ""),
+            html("/c.html", ""),
+            html("/x/y/z/deep.html", ""),
+        ])
+    };
+    let skipped = |args: &[&str]| -> Vec<(String, String, String)> {
+        let server = site();
+        let mut all = vec![
+            NO_CONFIG_FILE.to_string(),
+            format!("--url={}", server.url()),
+            "--analyzer-filter-regex=/SkippedUrls/".to_string(),
+            "--http-cache-dir=".to_string(),
+            "--output=json".to_string(),
+            "--workers=1".to_string(),
+        ];
+        all.extend(args.iter().map(|arg| arg.to_string()));
+        let all: Vec<&str> = all.iter().map(String::as_str).collect();
+        let json = run_crawler_json(&all);
+        let origin = server.url();
+        let mut rows: Vec<(String, String, String)> = (json["tables"]["skipped"]["rows"].as_array())
+            .map(|rows| {
+                rows.iter()
+                    .map(|row| {
+                        let field = |name: &str| row[name].as_str().unwrap_or_default().to_string();
+                        (
+                            field("reason"),
+                            field("url").replace(origin.trim_end_matches('/'), ""),
+                            field("sourceAttr"),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        rows.sort();
+        rows
+    };
+    let row = |reason: &str, url: &str| (reason.to_string(), url.to_string(), "<a href>".to_string());
+
+    // Nothing is left out: nothing is listed
+    assert_eq!(skipped(&[]), []);
+    // A URL that matches --ignore-regex, once however often it is linked
+    assert_eq!(
+        skipped(&["--ignore-regex=/add-to-cart=/"]),
+        [row("Excluded", "/cart?add-to-cart=5")]
+    );
+    // A URL that no --include-regex matches is left out by the same filter
+    assert_eq!(
+        skipped(&["--include-regex=/(\\.html|\\/)$/"]),
+        [row("Excluded", "/cart?add-to-cart=5")]
+    );
+    // A page deeper than --max-depth
+    assert_eq!(skipped(&["--max-depth=2"]), [row("Max depth", "/x/y/z/deep.html")]);
+    // The links found once --max-visited-urls is reached: the start page and two of its five
+    // links fit, whichever the crawl reads first
+    let over_limit = skipped(&["--max-visited-urls=3"]);
+    assert_eq!(over_limit.len(), 3, "{over_limit:?}");
+    assert!(
+        over_limit
+            .iter()
+            .all(|(reason, _, attr)| reason == "Max URLs" && attr == "<a href>"),
+        "{over_limit:?}"
+    );
+}

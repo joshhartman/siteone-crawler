@@ -375,14 +375,6 @@ impl HtmlProcessor {
             }
         }
 
-        // Filter by max depth
-        if self.config.max_depth > 0 {
-            urls.retain(|hit| {
-                let parsed = ParsedUrl::parse(hit.url, Some(source_url));
-                parsed.get_depth() <= self.config.max_depth as usize
-            });
-        }
-
         // Filter out files if files are disabled
         if !self.config.files_enabled {
             urls.retain(|hit| !RE_FILE_EXTENSION.is_match(hit.url) || HTML_EXT_REGEX.is_match(hit.url));

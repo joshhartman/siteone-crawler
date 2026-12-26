@@ -306,12 +306,15 @@ fn security_headers(status: &Status) -> Value {
 fn skipped_by_reason(status: &Status) -> Value {
     use crate::types::SkippedReason;
     let (mut external, mut robots, mut max_depth, mut mistyped) = (0i64, 0i64, 0i64, 0i64);
+    let (mut filtered, mut over_limit) = (0i64, 0i64);
     for e in status.get_skipped_urls() {
         match e.reason {
             SkippedReason::NotAllowedHost => external += 1,
             SkippedReason::RobotsTxt => robots += 1,
             SkippedReason::ExceedsMaxDepth => max_depth += 1,
             SkippedReason::MistypedScheme => mistyped += 1,
+            SkippedReason::Excluded => filtered += 1,
+            SkippedReason::MaxUrls => over_limit += 1,
         }
     }
     json!({
@@ -319,6 +322,8 @@ fn skipped_by_reason(status: &Status) -> Value {
         "blocked_by_robots_txt": robots,
         "exceeded_max_crawl_depth": max_depth,
         "broken_links_with_a_mistyped_http_scheme": mistyped,
+        "left_out_by_the_url_filters_of_this_crawl": filtered,
+        "left_out_by_the_url_limit_of_this_crawl": over_limit,
     })
 }
 

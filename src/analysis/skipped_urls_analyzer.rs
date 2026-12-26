@@ -38,6 +38,8 @@ impl SkippedUrlsAnalyzer {
             SkippedReason::RobotsTxt => "Robots.txt",
             SkippedReason::ExceedsMaxDepth => "Max depth",
             SkippedReason::MistypedScheme => "Mistyped scheme",
+            SkippedReason::Excluded => "Excluded",
+            SkippedReason::MaxUrls => "Max URLs",
         }
     }
 

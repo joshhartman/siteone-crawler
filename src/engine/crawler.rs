@@ -29,6 +29,19 @@ static URL_TOO_LONG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 /// more non-200 responses than `--max-non200-responses-per-basename` allows.
 static BASENAME_SKIPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// How many URLs the crawl has listed as left out by a filter or a limit, per reason (`LEFT_OUT`).
+static LEFT_OUT_LISTED: [std::sync::atomic::AtomicUsize; LEFT_OUT.len()] =
+    [const { std::sync::atomic::AtomicUsize::new(0) }; LEFT_OUT.len()];
+/// The reasons a found URL is left out of the crawl by a filter or a limit of its options.
+const LEFT_OUT: [SkippedReason; 3] = [
+    SkippedReason::ExceedsMaxDepth,
+    SkippedReason::Excluded,
+    SkippedReason::MaxUrls,
+];
+/// At most this many URLs are listed as skipped for each of those reasons: once a limit is
+/// reached, a large site has a new left-out URL in almost every link.
+const MAX_LEFT_OUT_LISTED: usize = 10_000;
+
 /// Asks the running crawl to wind down, as Ctrl+C would.
 pub fn request_stop() {
     STOP_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -257,6 +270,9 @@ impl Crawler {
         QUEUE_FULL.store(false, Ordering::SeqCst);
         URL_TOO_LONG.store(false, Ordering::SeqCst);
         BASENAME_SKIPPED.store(false, Ordering::SeqCst);
+        for listed in &LEFT_OUT_LISTED {
+            listed.store(0, Ordering::SeqCst);
+        }
         // Add initial URL to queue
         self.add_url_to_queue(&self.initial_parsed_url.clone(), None, UrlSource::InitUrl as i32);
 
@@ -1364,14 +1380,56 @@ impl Crawler {
                 continue;
             };
 
-            let suitable = Self::is_url_suitable_for_queue_static(
+            // A URL the crawl does not know yet and leaves out for a filter or a limit of its
+            // options is listed as skipped, so that a report can say what was not checked
+            let url_key = Self::compute_url_key(&parsed_url_for_queue);
+            let left_out = if queue.contains_key(&url_key) || visited.contains_key(&url_key) {
+                None
+            } else if found_url.source == UrlSource::AHref
+                && options.max_depth > 0
+                && parsed_url_for_queue.get_depth() > options.max_depth as usize
+            {
+                Some(SkippedReason::ExceedsMaxDepth)
+            } else if !Self::is_url_allowed_by_regexes(
                 &parsed_url_for_queue,
-                queue,
-                visited,
                 options,
                 compiled_include_regex,
                 compiled_ignore_regex,
-            );
+            ) {
+                Some(SkippedReason::Excluded)
+            } else if (visited.len() + queue.len()) as i64 >= options.max_visited_urls {
+                Some(SkippedReason::MaxUrls)
+            } else if queue.len() as i64 >= options.max_queue_length {
+                QUEUE_FULL.store(true, Ordering::SeqCst);
+                Some(SkippedReason::MaxUrls)
+            } else {
+                None
+            };
+            if let Some(reason) = left_out
+                && !skipped.contains_key(&url_key)
+                && let Some(listed) = LEFT_OUT.iter().position(|left_out| *left_out == reason)
+                && LEFT_OUT_LISTED[listed].fetch_add(1, Ordering::SeqCst) < MAX_LEFT_OUT_LISTED
+            {
+                skipped.insert(
+                    url_key,
+                    SkippedEntry {
+                        url: parsed_url_for_queue.get_full_url(true, false),
+                        reason,
+                        source_uq_id: source_url_uq_id.to_string(),
+                        source_attr,
+                    },
+                );
+            }
+
+            let suitable = left_out.is_none()
+                && Self::is_url_suitable_for_queue_static(
+                    &parsed_url_for_queue,
+                    queue,
+                    visited,
+                    options,
+                    compiled_include_regex,
+                    compiled_ignore_regex,
+                );
             if page.collects() {
                 let external = Self::is_external_host(parsed_url_for_queue.host.as_deref(), initial_parsed_url);
                 page.record(

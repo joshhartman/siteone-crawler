@@ -1111,7 +1111,6 @@ impl Manager {
         let mut config = ProcessorConfig::new(initial_url);
         config.single_page = options.single_page;
         config.single_foreign_page = options.single_foreign_page;
-        config.max_depth = options.max_depth;
         config.files_enabled = !options.disable_files;
         config.images_enabled = !options.disable_images;
         config.scripts_enabled = !options.disable_javascript;

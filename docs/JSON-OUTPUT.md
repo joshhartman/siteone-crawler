@@ -440,7 +440,7 @@ Provides a summary of skipped URLs grouped by domain and reason.
 
 | Column | Description |
 |--------|-------------|
-| `reason` | A human-readable string describing why URLs from this domain were skipped (e.g., `"Not allowed host"`, `"Blocked by robots.txt"`). |
+| `reason` | Why URLs of this domain were skipped; the values are those of the `skipped` table. |
 | `domain` | The domain name whose URLs were skipped. |
 | `count` | The number of unique URLs skipped for this domain and reason. |
 
@@ -450,7 +450,7 @@ Lists individual URLs that were skipped during the crawl.
 
 | Column | Description |
 |--------|-------------|
-| `reason` | A human-readable string describing why the URL was skipped (e.g., `"Not allowed host"`, `"Blocked by robots.txt"`, `"File extension is not allowed"`). |
+| `reason` | Why the URL was skipped: `"Not allowed host"` (another host that no option allows), `"Robots.txt"`, `"Mistyped scheme"` (a link whose scheme is a typo of http or https), `"Excluded"` (it matches `--ignore-regex`, or no `--include-regex`), `"Max depth"` (deeper than `--max-depth`) or `"Max URLs"` (found when `--max-visited-urls` or `--max-queue-length` was reached). At most 10,000 URLs are listed for each of the last three reasons. |
 | `url` | The URL that was skipped. |
 | `sourceAttr` | A string describing the HTML attribute where the skipped URL was found (e.g., `"<a href>"`, `"<link href>"`, `"<script src>"`). |
 | `sourceUqId` | The URL path of the page where the skipped URL was discovered (e.g., `"/"`, `"/docs/getting-started"`). This allows linking back to the source page. |

@@ -177,6 +177,10 @@ pub enum SkippedReason {
     RobotsTxt = 2,
     ExceedsMaxDepth = 3,
     MistypedScheme = 4,
+    /// Left out by `--ignore-regex`, or matched by no `--include-regex`.
+    Excluded = 5,
+    /// Found when `--max-visited-urls` or `--max-queue-length` was reached.
+    MaxUrls = 6,
 }
 
 impl SkippedReason {
@@ -186,6 +190,8 @@ impl SkippedReason {
             2 => Some(SkippedReason::RobotsTxt),
             3 => Some(SkippedReason::ExceedsMaxDepth),
             4 => Some(SkippedReason::MistypedScheme),
+            5 => Some(SkippedReason::Excluded),
+            6 => Some(SkippedReason::MaxUrls),
             _ => None,
         }
     }
@@ -196,6 +202,8 @@ impl SkippedReason {
             SkippedReason::RobotsTxt => "Robots.txt",
             SkippedReason::ExceedsMaxDepth => "Exceeds max depth",
             SkippedReason::MistypedScheme => "Mistyped scheme",
+            SkippedReason::Excluded => "Excluded",
+            SkippedReason::MaxUrls => "Max URLs",
         }
     }
 }

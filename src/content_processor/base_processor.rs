@@ -52,7 +52,6 @@ pub fn stored_url_lookup(visited_urls: &[VisitedUrl]) -> StoredUrlFn {
 pub struct ProcessorConfig {
     pub single_page: bool,
     pub single_foreign_page: bool,
-    pub max_depth: i64,
     pub files_enabled: bool,
     pub images_enabled: bool,
     pub scripts_enabled: bool,
@@ -96,7 +95,6 @@ impl std::fmt::Debug for ProcessorConfig {
         f.debug_struct("ProcessorConfig")
             .field("single_page", &self.single_page)
             .field("single_foreign_page", &self.single_foreign_page)
-            .field("max_depth", &self.max_depth)
             .field("files_enabled", &self.files_enabled)
             .field("images_enabled", &self.images_enabled)
             .field("scripts_enabled", &self.scripts_enabled)
@@ -135,7 +133,6 @@ impl ProcessorConfig {
         Self {
             single_page: false,
             single_foreign_page: false,
-            max_depth: 0,
             files_enabled: true,
             images_enabled: true,
             scripts_enabled: true,
