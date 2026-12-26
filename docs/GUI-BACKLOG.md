@@ -300,8 +300,10 @@ crawler as it is. Each entry says what the GUI does instead today.
     - A quoted `url()` with a space (`url("/img/my photo.jpg")`) is requested and stored, but
       not rewritten; a `%27` in a `url()` is written back as a bare apostrophe; a CSS `url()`
       that holds `&#` is stored but not linked.
-    - Markup built in a script from a path and a variable (`'<a href="/p/' + id + '">'`) is
-      rewritten to `href="p/index.html" + id + '">'`, which breaks the script.
+    - *Done:* markup built in a script from the start of a URL and a variable
+      (`'<a href="/p/' + id + '">'`) was rewritten to `href="p/index.html" + id + '">'`, which
+      broke the script. It now stays as written. *Left:* the links such a script builds stay
+      root-absolute, so they do not resolve in a copy opened from disk.
     - A script call named `url(…)` whose argument names a stored file is rewritten like a CSS
       `url()` (`go(url(items))` can become a syntax error). A `url()` in script or a data
       attribute is looked up with `&amp;` read as `&` only: when the stored file is the one with
