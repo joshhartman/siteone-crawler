@@ -83,16 +83,18 @@ crawler as it is. Each entry says what the GUI does instead today.
 
 ## Coverage
 
-14. **Count what the crawl left out.** URLs that match `--ignore-regex` (or miss `--include-regex`),
-    lie beyond `--max-depth`, or were found after `--max-visited-urls` / `--max-queue-length` were
-    reached are dropped without a trace (`Crawler::is_url_suitable_for_queue_static`; the
-    `SkippedReason::ExceedsMaxDepth` variant exists but is never recorded). Recording them in the
-    skip list with their own reasons (`Ignore regex`, `Max depth`, `Max URLs`: names confirmed),
-    and stating in the
-    result JSON whether a limit cut the crawl short (the manager's `CrawlEnd`, today used only by
-    `--ai-geo`), would let *Not checked* give numbers.
-    *Today:* the link report's *Not checked* names these gaps without a count, and infers the URL
-    limit from "URLs crawled ≥ `--max-visited-urls`".
+14. **Count what the crawl left out.** *Done in the crawler.* A URL that matches `--ignore-regex`
+    or no `--include-regex` (reason `Excluded`), lies beyond `--max-depth` (`Max depth`) or was
+    found when `--max-visited-urls` / `--max-queue-length` was reached (`Max URLs`) is listed in
+    the `skipped` and `skipped-summary` tables with its page and source attribute, once per URL
+    and at most 10,000 URLs per reason. The depth filter moved from the HTML processor into the
+    crawl loop for this.
+    *In the GUI:* *Not checked* and the link report show these counts as "N URLs were skipped by
+    the crawler (Excluded)" next to the sentence that names the option.
+    *Left:* the result JSON does not state whether a limit cut the crawl short (the manager's
+    `CrawlEnd`, used only by `--ai-geo`), so the app still infers the URL limit from "URLs
+    crawled ≥ `--max-visited-urls`"; a count that reached 10,000 is not marked as "at least"; a
+    redirect target left out by a filter is not listed.
 
 16. **Schemes with a hyphen, a plus sign, a dot or a digit.** *Done in the crawler.* The filter
     for non-http links follows RFC 3986 (`[a-z][a-z0-9+.-]*:`), so `android-app://…`,
