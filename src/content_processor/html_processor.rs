@@ -870,6 +870,20 @@ impl HtmlProcessor {
         }
         let replace_callback =
             |caps: &regex::Captures| -> String { replace(&caps[0], [1, 2, 3, 4, 5, 6].map(|i| group(caps, i))) };
+        // In the text of a script, a value that opens with one kind of quote and is followed by
+        // the other kind is the start of a URL that the script joins to something
+        // (`'<a href="/p/' + id + '">'`): the quote ends a string of the script. It stays as written.
+        let replace_in_script = |caps: &regex::Captures| -> String {
+            let after_value = caps.get(5).and_then(|value| {
+                caps[0][value.end() - caps.get(0).map_or(0, |m| m.start())..]
+                    .chars()
+                    .next()
+            });
+            match (group(caps, 4), after_value) {
+                ("\"", Some('\'')) | ("'", Some('"')) => caps[0].to_string(),
+                _ => replace_callback(caps),
+            }
+        };
         // Outside the scripts a quoted value that holds the other kind of quote is read to its
         // own closing quote (groups 4 or 5); every other value as `RE_HREF_SRC` reads it
         let replace_in_markup = |caps: &regex::Captures| -> String {
@@ -887,7 +901,7 @@ impl HtmlProcessor {
                 .enumerate()
                 .map(|(i, part)| match i % 2 {
                     0 => in_markup.replace_all(part, replace_in_markup),
-                    _ => in_script.replace_all(part, replace_callback),
+                    _ => in_script.replace_all(part, replace_in_script),
                 })
                 .collect()
         };
@@ -1908,6 +1922,30 @@ mod tests {
             .map(|(_, source)| source)
             .collect();
         assert_eq!(sources, [UrlSource::IframeSrc; 3]);
+    }
+
+    #[test]
+    fn a_url_prefix_joined_to_a_variable_in_a_script_stays_as_written_in_the_export() {
+        // The quote after `/p/` ends a string of the script, not the attribute value: what stands
+        // before it is the start of a URL, and rewriting it broke the script
+        let processor = HtmlProcessor::new(make_config());
+        let page = ParsedUrl::parse("https://example.com/dir/", None);
+        let script = "<script>\
+            var a = '<a href=\"/p/' + id + '\">x</a>';\
+            var b = \"<a href='/p/\" + id + \"'>x</a>\";\
+            var c = '<iframe src=\"/frames/' + name + '.html\"></iframe>';\
+            var d = '<link rel=\"preload\" imagesrcset=\"/img/' + file + ' 2x\">';\
+            </script>";
+        let whole = "<script>var e = '<a href=\"/about.html\">about</a>'; f.src = \"/js/app.js\";</script>";
+        let mut html = format!("<html><head></head><body>{script}{whole}</body></html>");
+        processor.apply_content_changes_for_offline_version(&mut html, ContentTypeId::Html, &page, false);
+        assert!(html.contains(script), "{html}");
+        // A whole URL in a script is still rewritten
+        assert!(
+            html.contains("var e = '<a href=\"../about.html\">about</a>';"),
+            "{html}"
+        );
+        assert!(html.contains("f.src=\"../js/app.js\";"), "{html}");
     }
 
     fn found_urls_by_source(processor: &HtmlProcessor, html: &str) -> Vec<(String, UrlSource)> {
