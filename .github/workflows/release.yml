@@ -22,6 +22,9 @@ jobs:
   build:
     name: Build ${{ matrix.artifact_suffix }}
     runs-on: ${{ matrix.os }}
+    env:
+      # A repository without the Apple secrets (a fork) builds the macOS binaries unsigned
+      HAS_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE_BASE64 != '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -51,6 +54,7 @@ jobs:
             os: windows-latest
             artifact_suffix: win-x64
             archive: zip
+            gui: true
 
           - target: aarch64-pc-windows-msvc
             os: windows-latest
@@ -131,7 +135,7 @@ jobs:
 
       # ── macOS Code Signing & Notarization ──────────────────────────
       - name: Import Apple certificate
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && env.HAS_APPLE_CERTIFICATE == 'true'
         env:
           CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
           CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -159,7 +163,7 @@ jobs:
           security list-keychain -d user -s "$KEYCHAIN_PATH"
 
       - name: Sign macOS binary
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && env.HAS_APPLE_CERTIFICATE == 'true'
         env:
           SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
         run: |
@@ -174,7 +178,7 @@ jobs:
           echo "Signature OK"
 
       - name: Notarize macOS binary
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && env.HAS_APPLE_CERTIFICATE == 'true'
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_ID_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
@@ -232,6 +236,33 @@ jobs:
           cp THIRD-PARTY-NOTICES.md "staging/siteone-crawler/" 2>/dev/null || true
           (cd staging && 7z a -r "../${ARTIFACT}.zip" siteone-crawler/)
           echo "ARTIFACT_PATH=${ARTIFACT}.zip" >> "$GITHUB_ENV"
+
+      # ── Windows app (GUI): its exe with the crawler's exe next to it ──
+      - name: Build the Windows app
+        if: matrix.gui
+        shell: bash
+        run: cargo build --release --target ${{ matrix.target }} -p siteone-crawler-gui
+
+      - name: Package the Windows app
+        if: matrix.gui
+        shell: bash
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          ARTIFACT="siteone-crawler-gui-v${VERSION}-${{ matrix.artifact_suffix }}"
+          mkdir -p "staging-gui/siteone-crawler-gui"
+          cp "target/${{ matrix.target }}/release/siteone-crawler-gui.exe" "staging-gui/siteone-crawler-gui/"
+          cp "target/${{ matrix.target }}/release/siteone-crawler.exe" "staging-gui/siteone-crawler-gui/"
+          cp LICENSE "staging-gui/siteone-crawler-gui/" 2>/dev/null || true
+          cp THIRD-PARTY-NOTICES.md "staging-gui/siteone-crawler-gui/" 2>/dev/null || true
+          (cd staging-gui && 7z a -r "../${ARTIFACT}.zip" siteone-crawler-gui/)
+          echo "GUI_ARTIFACT_PATH=${ARTIFACT}.zip" >> "$GITHUB_ENV"
+
+      - name: Upload the Windows app
+        if: matrix.gui
+        uses: actions/upload-artifact@v7
+        with:
+          name: siteone-crawler-gui-${{ matrix.artifact_suffix }}
+          path: ${{ env.GUI_ARTIFACT_PATH }}
 
       # ── Build .deb and .rpm packages (Linux only) ──────────────
       - name: Install cross-compilation tools (arm64)
@@ -303,6 +334,9 @@ jobs:
     name: Build Alpine .apk (${{ matrix.arch }})
     needs: build
     runs-on: ubuntu-latest
+    # The packages are signed with the repository's Alpine key: set the variable
+    # ALPINE_PACKAGES to "true" in a repository that has the key
+    if: vars.ALPINE_PACKAGES == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -457,6 +491,7 @@ jobs:
             | macOS | x64 (Intel) | `siteone-crawler-v${{ steps.version.outputs.version }}-macos-x64.tar.gz` |
             | Windows | x64 | `siteone-crawler-v${{ steps.version.outputs.version }}-win-x64.zip` |
             | Windows | arm64 | `siteone-crawler-v${{ steps.version.outputs.version }}-win-arm64.zip` |
+            | Windows app (GUI + crawler) | x64 | `siteone-crawler-gui-v${{ steps.version.outputs.version }}-win-x64.zip` |
 
             ### Linux packages (glibc — best performance, requires glibc 2.39+)
 
