@@ -124,7 +124,7 @@ mod tests {
             offline.overrides.get("--offline-export-dir"),
             Some(&Value::Text("./tmp/offline-%domain%-%date%/".to_string()))
         );
-        assert_eq!(offline.overrides.get("--no-cache"), Some(&Value::Bool(true)));
+        assert_eq!(offline.overrides.get("--no-cache"), None);
     }
 
     #[test]

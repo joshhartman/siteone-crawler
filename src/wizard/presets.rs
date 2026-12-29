@@ -69,9 +69,9 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         name: "SEO Analysis",
         description: "Extract titles, descriptions, keywords, and OpenGraph tags",
-        workers: 8,
+        workers: 5,
         timeout: 5,
-        max_reqs_per_sec: 20,
+        max_reqs_per_sec: 10,
         max_visited_urls: 50000,
         disable_javascript: true,
         disable_styles: true,
@@ -97,7 +97,7 @@ pub const PRESETS: &[Preset] = &[
         name: "Performance Test",
         description: "Measure response times with cache disabled — find bottlenecks",
         workers: 3,
-        timeout: 10,
+        timeout: 30, // slow pages are what this looks for
         max_reqs_per_sec: 5,
         max_visited_urls: 5000,
         disable_javascript: false,
@@ -125,7 +125,7 @@ pub const PRESETS: &[Preset] = &[
         description: "Check SSL/TLS, security headers, and redirects site-wide",
         workers: 5,
         timeout: 5,
-        max_reqs_per_sec: 15,
+        max_reqs_per_sec: 10,
         max_visited_urls: 10000,
         disable_javascript: false,
         disable_styles: true,
@@ -151,8 +151,8 @@ pub const PRESETS: &[Preset] = &[
         name: "Offline Clone",
         description: "Download entire website with all assets for offline browsing",
         workers: 2,
-        timeout: 5,
-        max_reqs_per_sec: 8,
+        timeout: 30,
+        max_reqs_per_sec: 2, // a firewall that blocks the crawler leaves holes in the copy
         max_visited_urls: 100000,
         disable_javascript: false,
         disable_styles: false,
@@ -164,7 +164,7 @@ pub const PRESETS: &[Preset] = &[
         markdown_export_dir: None,
         sitemap_xml_file: None,
         sitemap_txt_file: None,
-        http_cache_enabled: false,
+        http_cache_enabled: true, // a second run requests only what is missing
         result_storage_file: false,
         extra_columns: None,
         ignore_robots_txt: false,
@@ -178,9 +178,9 @@ pub const PRESETS: &[Preset] = &[
         name: "Markdown Export",
         description: "Convert pages to Markdown for AI models or documentation",
         workers: 3,
-        timeout: 5,
-        max_reqs_per_sec: 10,
-        max_visited_urls: 20000,
+        timeout: 30,
+        max_reqs_per_sec: 5,
+        max_visited_urls: 50000,
         disable_javascript: true,
         disable_styles: true,
         disable_fonts: true,
@@ -231,10 +231,10 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         name: "Single Page",
         description: "Deep analysis of a single URL — SEO, security, performance",
-        workers: 1,
+        workers: 3,
         timeout: 10,
         max_reqs_per_sec: 10,
-        max_visited_urls: 1,
+        max_visited_urls: 10000, // the assets of the page count too
         disable_javascript: false,
         disable_styles: false,
         disable_fonts: false,
@@ -245,7 +245,7 @@ pub const PRESETS: &[Preset] = &[
         markdown_export_dir: None,
         sitemap_xml_file: None,
         sitemap_txt_file: None,
-        http_cache_enabled: true,
+        http_cache_enabled: false, // the page as it is now, also right after a fix
         result_storage_file: false,
         extra_columns: Some("Title(50),Description(50),Keywords(30),DOM"),
         ignore_robots_txt: false,
@@ -257,11 +257,11 @@ pub const PRESETS: &[Preset] = &[
     // 9. Large Site Crawl — optimized for scale
     Preset {
         name: "Large Site Crawl",
-        description: "High-throughput HTML-only crawl for large sites (100k+ pages)",
+        description: "HTML-only crawl for large sites, up to a million pages",
         workers: 10,
-        timeout: 3,
-        max_reqs_per_sec: 50,
-        max_visited_urls: 0, // unlimited
+        timeout: 10,
+        max_reqs_per_sec: 20,
+        max_visited_urls: 1000000,
         disable_javascript: true,
         disable_styles: true,
         disable_fonts: true,
@@ -270,12 +270,12 @@ pub const PRESETS: &[Preset] = &[
         single_page: false,
         offline_export_dir: None,
         markdown_export_dir: None,
-        sitemap_xml_file: Some("./sitemap.xml"),
+        sitemap_xml_file: Some("./{domain}.sitemap.xml"),
         sitemap_txt_file: None,
         http_cache_enabled: true,
-        result_storage_file: false,
+        result_storage_file: true,
         extra_columns: Some("Title(40)"),
-        ignore_robots_txt: true,
+        ignore_robots_txt: false,
         add_random_query_params: false,
         allowed_domains_for_external_files: None,
         hide_columns: Some("cache"),
@@ -286,8 +286,8 @@ pub const PRESETS: &[Preset] = &[
         name: "Sitemap Generator",
         description: "Crawl pages only and write XML and TXT sitemap files",
         workers: 5,
-        timeout: 5,
-        max_reqs_per_sec: 15,
+        timeout: 30,
+        max_reqs_per_sec: 5,
         max_visited_urls: 50000,
         disable_javascript: true,
         disable_styles: true,
@@ -446,6 +446,10 @@ impl WizardState {
         }
         if self.max_visited_urls != 10000 {
             args.push(format!("--max-visited-urls={}", self.max_visited_urls));
+        }
+        // The queue holds 9000 URLs by default and drops the rest, so a higher limit needs a longer one
+        if self.max_visited_urls > 10000 {
+            args.push(format!("--max-queue-length={}", self.max_visited_urls));
         }
 
         // Device (default: desktop)
@@ -627,8 +631,9 @@ mod tests {
         assert!(argv.contains(&"--disable-fonts".to_string()));
         assert!(argv.contains(&"--disable-images".to_string()));
         assert!(argv.contains(&"--disable-files".to_string()));
-        assert!(argv.contains(&"--workers=8".to_string()));
-        assert!(argv.contains(&"--max-reqs-per-sec=20".to_string()));
+        assert!(argv.contains(&"--workers=5".to_string()));
+        assert!(argv.contains(&"--max-visited-urls=50000".to_string()));
+        assert!(argv.contains(&"--max-queue-length=50000".to_string()));
     }
 
     #[test]
@@ -644,7 +649,7 @@ mod tests {
         let mut state = WizardState::from_preset(&PRESETS[2]);
         state.url = "https://example.com".to_string();
         let argv = state.build_argv();
-        assert!(argv.contains(&"--timeout=10".to_string()));
+        assert!(argv.contains(&"--timeout=30".to_string()));
         assert!(argv.contains(&"--max-reqs-per-sec=5".to_string()));
         assert!(argv.contains(&"--no-cache".to_string()));
         assert!(argv.contains(&"--max-visited-urls=5000".to_string()));
@@ -667,9 +672,12 @@ mod tests {
         state.url = "https://example.com".to_string();
         let argv = state.build_argv();
         assert!(argv.iter().any(|a| a.starts_with("--offline-export-dir=")));
-        assert!(argv.contains(&"--no-cache".to_string()));
+        assert!(!argv.contains(&"--no-cache".to_string())); // a second run fills the gaps
         assert!(argv.contains(&"--max-visited-urls=100000".to_string()));
+        assert!(argv.contains(&"--max-queue-length=100000".to_string()));
         assert!(argv.contains(&"--workers=2".to_string()));
+        assert!(argv.contains(&"--max-reqs-per-sec=2".to_string()));
+        assert!(argv.contains(&"--timeout=30".to_string()));
     }
 
     #[test]
@@ -680,7 +688,7 @@ mod tests {
         assert!(argv.iter().any(|a| a.starts_with("--markdown-export-dir=")));
         assert!(argv.contains(&"--disable-javascript".to_string()));
         assert!(!argv.contains(&"--disable-images".to_string())); // images stay enabled
-        assert!(argv.contains(&"--max-visited-urls=20000".to_string()));
+        assert!(argv.contains(&"--max-visited-urls=50000".to_string()));
     }
 
     #[test]
@@ -706,7 +714,9 @@ mod tests {
         state.url = "https://example.com".to_string();
         let argv = state.build_argv();
         assert!(argv.contains(&"--single-page".to_string()));
-        assert!(argv.contains(&"--workers=1".to_string()));
+        // The assets of the page count towards the limit
+        assert!(!argv.iter().any(|a| a.starts_with("--max-visited-urls=")));
+        assert!(argv.contains(&"--no-cache".to_string()));
         assert!(argv.contains(&"--timeout=10".to_string()));
     }
 
@@ -716,11 +726,13 @@ mod tests {
         state.url = "https://example.com".to_string();
         let argv = state.build_argv();
         assert!(argv.contains(&"--workers=10".to_string()));
-        assert!(argv.contains(&"--max-reqs-per-sec=50".to_string()));
-        assert!(argv.contains(&"--max-visited-urls=0".to_string()));
-        assert!(argv.contains(&"--timeout=3".to_string()));
-        assert!(argv.contains(&"--ignore-robots-txt".to_string()));
-        assert!(argv.contains(&"--sitemap-xml-file='./sitemap.xml'".to_string()));
+        assert!(argv.contains(&"--max-reqs-per-sec=20".to_string()));
+        assert!(argv.contains(&"--max-visited-urls=1000000".to_string()));
+        assert!(argv.contains(&"--max-queue-length=1000000".to_string()));
+        assert!(argv.contains(&"--timeout=10".to_string()));
+        assert!(!argv.contains(&"--ignore-robots-txt".to_string()));
+        assert!(argv.contains(&"--result-storage='file'".to_string()));
+        assert!(argv.contains(&"--sitemap-xml-file='./{domain}.sitemap.xml'".to_string()));
     }
 
     #[test]

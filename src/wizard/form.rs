@@ -84,12 +84,12 @@ pub fn build_form_settings(state: &WizardState) -> Vec<FormSetting> {
         ),
         FormSetting::new(
             "Max requests/sec",
-            vec!["unlimited", "5/s", "10/s", "20/s", "50/s", "100/s", "500/s"],
+            vec!["2/s", "5/s", "10/s", "20/s", "50/s", "100/s", "500/s"],
             format_static_rps(state.max_reqs_per_sec),
         ),
         FormSetting::new(
             "Max visited URLs",
-            vec!["unlimited", "100", "500", "1000", "5000", "10000", "50000", "100000"],
+            vec!["100", "500", "1000", "5000", "10000", "50000", "100000", "1000000"],
             format_static_max_urls(state.max_visited_urls),
         ),
         // Device
@@ -202,8 +202,8 @@ fn format_static_workers(val: u32) -> &'static str {
 
 fn format_static_rps(val: u32) -> &'static str {
     match val {
-        0 => "unlimited",
-        1..=7 => "5/s",
+        0..=3 => "2/s",
+        4..=7 => "5/s",
         8..=14 => "10/s",
         15..=34 => "20/s",
         35..=74 => "50/s",
@@ -214,14 +214,14 @@ fn format_static_rps(val: u32) -> &'static str {
 
 fn format_static_max_urls(val: u32) -> &'static str {
     match val {
-        0 => "unlimited",
-        1..=299 => "100",
+        0..=299 => "100",
         300..=749 => "500",
         750..=2499 => "1000",
         2500..=7499 => "5000",
         7500..=29999 => "10000",
         30000..=74999 => "50000",
-        _ => "100000",
+        75000..=499999 => "100000",
+        _ => "1000000",
     }
 }
 
@@ -283,19 +283,11 @@ fn parse_timeout(val: &str) -> u32 {
 }
 
 fn parse_rps(val: &str) -> u32 {
-    if val == "unlimited" {
-        0
-    } else {
-        val.strip_suffix("/s").and_then(|n| n.parse().ok()).unwrap_or(10)
-    }
+    val.strip_suffix("/s").and_then(|n| n.parse().ok()).unwrap_or(10)
 }
 
 fn parse_max_urls(val: &str) -> u32 {
-    if val == "unlimited" {
-        0
-    } else {
-        val.parse().unwrap_or(10000)
-    }
+    val.parse().unwrap_or(10000)
 }
 
 /// Sitemap path for the form's choice. A path the state already has (e.g. the Sitemap Generator
@@ -487,15 +479,15 @@ mod tests {
 
     #[test]
     fn parse_rps_values() {
-        assert_eq!(parse_rps("unlimited"), 0);
+        assert_eq!(parse_rps("2/s"), 2);
         assert_eq!(parse_rps("10/s"), 10);
         assert_eq!(parse_rps("100/s"), 100);
     }
 
     #[test]
     fn parse_max_urls_values() {
-        assert_eq!(parse_max_urls("unlimited"), 0);
         assert_eq!(parse_max_urls("10000"), 10000);
+        assert_eq!(parse_max_urls("1000000"), 1000000);
     }
 
     #[test]
@@ -534,6 +526,18 @@ mod tests {
         assert_eq!(state.workers, 5);
         assert_eq!(state.timeout, 5);
         assert!(!state.disable_javascript);
+    }
+
+    #[test]
+    fn the_form_offers_the_limits_of_every_preset() {
+        for preset in super::super::presets::PRESETS {
+            let mut state = WizardState::from_preset(preset);
+            apply_form_to_state(&build_form_settings(&state), &mut state);
+            assert_eq!(state.workers, preset.workers, "{}", preset.name);
+            assert_eq!(state.timeout, preset.timeout, "{}", preset.name);
+            assert_eq!(state.max_reqs_per_sec, preset.max_reqs_per_sec, "{}", preset.name);
+            assert_eq!(state.max_visited_urls, preset.max_visited_urls, "{}", preset.name);
+        }
     }
 
     fn sitemap_generator_state() -> WizardState {

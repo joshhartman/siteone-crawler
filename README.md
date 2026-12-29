@@ -409,7 +409,7 @@ arrow keys, and the crawler starts immediately — no need to remember CLI flags
   Markdown Export            Convert pages to Markdown for AI models or documentation
   Stress Test                High-concurrency load test with cache-busting random params
   Single Page                Deep analysis of a single URL — SEO, security, performance
-  Large Site Crawl           High-throughput HTML-only crawl for large sites (100k+ pages)
+  Large Site Crawl           HTML-only crawl for large sites, up to a million pages
   Sitemap Generator          Crawl pages only and write XML and TXT sitemap files
   Accessibility Audit        WCAG, ADA and Section 508 checks with fixes for each issue
   Custom                     Start from defaults and configure every option manually

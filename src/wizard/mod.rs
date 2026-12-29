@@ -371,19 +371,8 @@ fn print_summary(state: &WizardState, argv: &[String]) {
     print_row("Preset:", &state.preset_name, label_width);
     print_row("Workers:", &state.workers.to_string(), label_width);
     print_row("Timeout:", &format!("{}s", state.timeout), label_width);
-    let rate_limit = if state.max_reqs_per_sec == 0 {
-        "unlimited".to_string()
-    } else {
-        format!("{}/s", state.max_reqs_per_sec)
-    };
-    print_row("Rate limit:", &rate_limit, label_width);
-
-    let max_urls = if state.max_visited_urls == 0 {
-        "unlimited".to_string()
-    } else {
-        state.max_visited_urls.to_string()
-    };
-    print_row("Max URLs:", &max_urls, label_width);
+    print_row("Rate limit:", &format!("{}/s", state.max_reqs_per_sec), label_width);
+    print_row("Max URLs:", &state.max_visited_urls.to_string(), label_width);
     print_row("Device:", &state.device, label_width);
     print_row("Content types:", &state.content_summary(), label_width);
 
