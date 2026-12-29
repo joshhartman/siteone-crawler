@@ -145,7 +145,7 @@ impl AnalysisManager {
             // HTTPS site could not be crawled (a server that only offers RC4/3DES suites, #20).
             self.analyzers.sort_by_key(|a| a.get_order());
             for analyzer in self.analyzers.iter_mut().filter(|a| a.runs_without_working_urls()) {
-                analyzer.analyze(status, output);
+                run_analyzer(analyzer.as_mut(), status, output);
             }
             return;
         }
@@ -154,7 +154,7 @@ impl AnalysisManager {
         self.analyzers.sort_by_key(|a| a.get_order());
 
         for analyzer in &mut self.analyzers {
-            analyzer.analyze(status, output);
+            run_analyzer(analyzer.as_mut(), status, output);
         }
 
         // Collect and merge exec times from all analyzers
@@ -227,6 +227,23 @@ impl AnalysisManager {
         }
 
         result
+    }
+}
+
+/// Run the post-crawl analysis of one analyzer. A panic costs only (a part of) its findings: the
+/// other analyzers, the reports and the exports still follow.
+fn run_analyzer(analyzer: &mut dyn Analyzer, status: &Status, output: &mut dyn Output) {
+    // Unwind safe enough: `Status` and `Output` take finished tables and findings one by one, and no
+    // analyzer code runs inside a `Status::with_*` closure, where a panic would poison its locks.
+    if let Err(panic) = catch_unwind(AssertUnwindSafe(|| analyzer.analyze(status, output))) {
+        status.add_critical_to_summary(
+            "analyzer-crashed",
+            &format!(
+                "Analyzer {} crashed after the crawl, so its findings are missing or incomplete (internal error: {})",
+                analyzer.get_name(),
+                panic_message(panic.as_ref())
+            ),
+        );
     }
 }
 

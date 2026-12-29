@@ -294,9 +294,10 @@ all of them exist; the kit's own files get no events of their own.
 
 Label of kind `accessibility`: `Accessibility report failed` (the report files could not be written).
 
-Label of kind `analysis`: `Analyzer crashed` (an internal error of one analyzer on some URLs; one
-event per analyzer after the crawl, its `detail` names the analyzer and up to 5 of the URLs). The
-other findings, the reports and the exports are not affected.
+Label of kind `analysis`: `Analyzer crashed` (an internal error of one analyzer, sent after the
+crawl). Its `detail` names the analyzer. When it crashed on single URLs, that is one event with up to
+5 of the URLs; when its analysis after the crawl crashed, that is an event of its own. The other
+findings, the reports and the exports are not affected.
 
 Labels of kind `ai`: `AI phase skipped` (no API key, an unreadable key, no page to analyse),
 `AI report skipped` (an invalid report configuration), `AI custom check skipped` (no prompt),

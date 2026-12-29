@@ -1,4 +1,4 @@
-// A crash (panic) while one URL is analyzed must not cost the run its exports, and must never look
+// A crash (panic) of an analyzer, on one URL or after the crawl, must not cost the run its exports, and must never look
 // like a clean success. The crawls run in-process, because the crashing analyzers exist only here.
 
 #[allow(dead_code)]
@@ -28,6 +28,8 @@ enum PanicIn {
     UrlAnalysis,
     /// Outside of it, once a URL was analyzed and while the crawl holds the shared state.
     ResultColumn,
+    /// In the analysis after the crawl.
+    PostCrawl,
 }
 
 struct TestAnalyzer {
@@ -54,7 +56,12 @@ impl TestAnalyzer {
 }
 
 impl Analyzer for TestAnalyzer {
-    fn analyze(&mut self, _status: &Status, _output: &mut dyn Output) {}
+    fn analyze(&mut self, status: &Status, _output: &mut dyn Output) {
+        if self.panic_in == PanicIn::PostCrawl {
+            panic!("deliberate test panic");
+        }
+        status.add_ok_to_summary("test-analyzer-done", self.name);
+    }
 
     fn analyze_visited_url(
         &mut self,
@@ -157,6 +164,18 @@ fn crawl(out: &Path, analyzers: Vec<Box<dyn Analyzer>>) -> (i32, Vec<serde_json:
     (exit_code, events)
 }
 
+/// The items of the JSON file's summary with this code.
+fn summary_items(out: &Path, apl_code: &str) -> Vec<serde_json::Value> {
+    let json = std::fs::read_to_string(out.join("report.json")).expect("JSON file");
+    let json: serde_json::Value = serde_json::from_str(&json).expect("JSON");
+    let items = json["summary"]["items"].as_array().expect("summary items");
+    items
+        .iter()
+        .filter(|item| item["aplCode"] == apl_code)
+        .cloned()
+        .collect()
+}
+
 fn run_finished(events: &[serde_json::Value]) -> &serde_json::Value {
     let last = events.last().expect("events");
     assert_eq!(last["type"], "runFinished");
@@ -188,15 +207,8 @@ fn a_panic_in_the_analysis_of_one_url_keeps_the_exports_and_is_reported() {
     assert_eq!(healthy_analyzed.lock().unwrap().len(), 3);
 
     // The problem is reported once, with the analyzer and the URL.
-    let json: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(tmp.path.join("report.json")).expect("JSON file")).expect("JSON");
-    let items: Vec<&serde_json::Value> = json["summary"]["items"]
-        .as_array()
-        .expect("summary items")
-        .iter()
-        .filter(|item| item["aplCode"] == "analyzer-crashed")
-        .collect();
-    assert_eq!(items.len(), 1, "{}", json["summary"]);
+    let items = summary_items(&tmp.path, "analyzer-crashed");
+    assert_eq!(items.len(), 1, "{items:?}");
     assert_eq!(items[0]["status"], "CRITICAL");
     let text = items[0]["text"].as_str().expect("text");
     for part in ["CrashingAnalyzer", "/boom.html", "deliberate test panic"] {
@@ -207,6 +219,39 @@ fn a_panic_in_the_analysis_of_one_url_keeps_the_exports_and_is_reported() {
     assert_eq!(issues.len(), 1, "{issues:?}");
     assert_eq!(issues[0]["kind"], "analysis");
     assert_eq!(issues[0]["detail"], text);
+    assert_eq!((exit_code, &run_finished(&events)["outcome"]), (0, &"success".into()));
+}
+
+#[test]
+fn a_panic_in_the_analysis_after_the_crawl_keeps_the_exports_and_is_reported() {
+    let tmp = TempDir::new("post-crawl-panic");
+    let (crashing, _) = TestAnalyzer::boxed("CrashingAnalyzer", PanicIn::PostCrawl);
+    let (healthy, _) = TestAnalyzer::boxed("HealthyAnalyzer", PanicIn::Nowhere);
+
+    let (exit_code, events) = crawl(&tmp.path, vec![crashing, healthy]);
+
+    assert!(tmp.path.join("clone/fine.html").is_file(), "the website clone is there");
+    assert!(tmp.path.join("sitemap.xml").is_file(), "the sitemap is there");
+    let html = std::fs::read_to_string(tmp.path.join("report.html")).expect("HTML report");
+    assert!(html.contains("CrashingAnalyzer"), "the HTML report names the analyzer");
+
+    let done = summary_items(&tmp.path, "test-analyzer-done");
+    assert_eq!(done.len(), 1, "the analyzers after it still run: {done:?}");
+    let items = summary_items(&tmp.path, "analyzer-crashed");
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["status"], "CRITICAL");
+    let text = items[0]["text"].as_str().expect("text");
+    assert!(
+        text.contains("CrashingAnalyzer") && text.contains("deliberate test panic"),
+        "{text}"
+    );
+
+    let issues: Vec<&serde_json::Value> = events.iter().filter(|event| event["type"] == "issue").collect();
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(
+        (&issues[0]["kind"], &issues[0]["detail"]),
+        (&"analysis".into(), &text.into())
+    );
     assert_eq!((exit_code, &run_finished(&events)["outcome"]), (0, &"success".into()));
 }
 
