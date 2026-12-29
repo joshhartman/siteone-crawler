@@ -113,7 +113,7 @@ cargo clippy --no-default-features -- -D warnings  # lint the lean variant
 
 ### How Analyzers Work
 
-Each analyzer implements the `Analyzer` trait (`analysis/analyzer.rs`). Analyzers are **post-crawl only** — they don't run during crawling. The `AnalysisManager` calls each analyzer's `analyze(&Status, &mut Output)` method after all URLs have been visited. Analyzers whose `runs_without_working_urls()` returns `true` (SSL/TLS) also run when no URL could be crawled at all, e.g. to explain why an HTTPS site failed. Analyzers read crawled data from `Status` (visited URLs, response headers, bodies, skipped URLs) and produce `SuperTable` instances that get added to `Output`. Analyzers also add `Item` entries to the `Summary` (OK, Warning, Critical, Info findings) which feed into scoring.
+Each analyzer implements the `Analyzer` trait (`analysis/analyzer.rs`). Analyzers are **post-crawl only** — they don't run during crawling. The `AnalysisManager` calls each analyzer's `analyze(&Status, &mut Output)` method after all URLs have been visited. Analyzers whose `runs_without_working_urls()` returns `true` (SSL/TLS) also run when no URL could be crawled at all, e.g. to explain why an HTTPS site failed. Analyzers read crawled data from `Status` (visited URLs, response headers, bodies, skipped URLs) and produce `SuperTable` instances that get added to `Output`. Analyzers also add `Item` entries to the `Summary` (OK, Warning, Critical, Info findings) which feed into scoring. The optional per-URL hook `analyze_visited_url` does run during the crawl; `AnalysisManager` catches a panic in it, so that only this analyzer's findings for this URL are lost, and reports it as the critical finding `analyzer-crashed`.
 
 ### How Content Processors Work
 
@@ -144,7 +144,7 @@ CLI options are defined in `options/core_options.rs` via `get_options()` which r
 | Code | Meaning |
 |------|---------|
 | 0 | Success (with `--ci`: all thresholds passed) |
-| 1 | Runtime error |
+| 1 | Runtime error (also: a panic poisoned the shared state, so analysis, reports or exports were skipped) |
 | 2 | Help/version displayed |
 | 3 | No pages successfully crawled (DNS failure, timeout, etc.) |
 | 10 | CI/CD quality gate failed |

@@ -288,11 +288,15 @@ all of them exist; the kit's own files get no events of their own.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `kind` | string | `upload`, `mail`, `offline`, `markdown`, `accessibility`, `ai` (`other` for anything else). |
+| `kind` | string | `upload`, `mail`, `offline`, `markdown`, `accessibility`, `analysis`, `ai` (`other` for anything else). |
 | `label` | string | What failed. |
 | `detail` | string | The message, as in the summary or on stderr. |
 
 Label of kind `accessibility`: `Accessibility report failed` (the report files could not be written).
+
+Label of kind `analysis`: `Analyzer crashed` (an internal error of one analyzer on some URLs; one
+event per analyzer after the crawl, its `detail` names the analyzer and up to 5 of the URLs). The
+other findings, the reports and the exports are not affected.
 
 Labels of kind `ai`: `AI phase skipped` (no API key, an unreadable key, no page to analyse),
 `AI report skipped` (an invalid report configuration), `AI custom check skipped` (no prompt),
@@ -312,7 +316,7 @@ still run and the report is written — or some page analyses failed), `AI repor
 
 | Field | Type | Meaning |
 |---|---|---|
-| `outcome` | string | `success`, `cancelled` (stopped by Ctrl+C or `stop`), `qualityGate` (the `--ci` gate failed) or `failed`. |
+| `outcome` | string | `success`, `cancelled` (stopped by Ctrl+C or `stop`), `qualityGate` (the `--ci` gate failed) or `failed` (also when an internal error during the crawl made reports or exports impossible: `exitCode` 1, with `error`). |
 | `exitCode` | int | The process exit code (see the README). |
 | `ms` | int | Duration of the run. |
 | `interrupted` | bool | Whether the crawl was cut short by Ctrl+C or `stop`. |

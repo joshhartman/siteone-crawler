@@ -1,7 +1,9 @@
 // SiteOne Crawler - Analysis Manager
 // (c) Jan Reges <jan.reges@siteone.cz>
 
-use std::collections::HashMap;
+use std::any::Any;
+use std::collections::{BTreeMap, HashMap};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::analysis::analyzer::Analyzer;
 use crate::analysis::result::url_analysis_result::UrlAnalysisResult;
@@ -13,9 +15,14 @@ use crate::utils;
 
 pub const SUPER_TABLE_ANALYSIS_STATS: &str = "analysis-stats";
 
+/// How many URLs the summary names per crashed analyzer; stderr names every one.
+const MAX_CRASHED_URLS_IN_SUMMARY: usize = 5;
+
 pub struct AnalysisManager {
     analyzers: Vec<Box<dyn Analyzer>>,
     stats: ManagerStats,
+    /// Per analyzer name: the panic message and URL of each per-URL analysis that crashed.
+    crashes: BTreeMap<String, Vec<(String, String)>>,
 }
 
 impl AnalysisManager {
@@ -23,6 +30,7 @@ impl AnalysisManager {
         Self {
             analyzers: Vec::new(),
             stats: ManagerStats::new(),
+            crashes: BTreeMap::new(),
         }
     }
 
@@ -49,6 +57,10 @@ impl AnalysisManager {
 
     /// Run analyze_visited_url for each active analyzer.
     /// Called per URL during the crawl.
+    ///
+    /// A panic costs only this analyzer's result for this URL. The caller holds the locks of the
+    /// analysis manager and of the status, so a panic that got out would poison both and the run
+    /// would lose every later analysis, report and export.
     pub fn analyze_visited_url(
         &mut self,
         visited_url: &VisitedUrl,
@@ -59,7 +71,25 @@ impl AnalysisManager {
         let mut results = Vec::new();
 
         for analyzer in &mut self.analyzers {
-            if let Some(result) = analyzer.analyze_visited_url(visited_url, body, headers) {
+            // Unwind safe enough: the analyzer can reach no shared state here, only its own fields,
+            // where at worst the findings for this URL are incomplete.
+            let outcome = catch_unwind(AssertUnwindSafe(|| {
+                analyzer.analyze_visited_url(visited_url, body, headers)
+            }));
+            let result = match outcome {
+                Ok(result) => result,
+                Err(panic) => {
+                    let name = analyzer.get_name().to_string();
+                    let message = panic_message(panic.as_ref());
+                    eprintln!("Analyzer {} crashed on {}: {}", name, visited_url.url, message);
+                    self.crashes
+                        .entry(name)
+                        .or_default()
+                        .push((message, visited_url.url.clone()));
+                    continue;
+                }
+            };
+            if let Some(result) = result {
                 let name = analyzer.get_name().to_string();
                 status.add_url_analysis_result(
                     &visited_url.uq_id,
@@ -75,8 +105,35 @@ impl AnalysisManager {
         results
     }
 
+    /// One critical finding per analyzer that crashed on some URLs. It also becomes an `issue` event.
+    fn report_crashes(&self, status: &Status) {
+        for (name, crashes) in &self.crashes {
+            let mut urls: Vec<&str> = crashes.iter().map(|(_, url)| url.as_str()).collect();
+            let hidden = urls.len().saturating_sub(MAX_CRASHED_URLS_IN_SUMMARY);
+            urls.truncate(MAX_CRASHED_URLS_IN_SUMMARY);
+            let more = if hidden > 0 {
+                format!(" and {} more", hidden)
+            } else {
+                String::new()
+            };
+            status.add_critical_to_summary(
+                "analyzer-crashed",
+                &format!(
+                    "Analyzer {} crashed on {} URL(s), so its findings for them are missing or incomplete: {}{} (internal error: {})",
+                    name,
+                    crashes.len(),
+                    urls.join(", "),
+                    more,
+                    crashes[0].0
+                ),
+            );
+        }
+    }
+
     /// Run post-crawl analysis for all active analyzers, sorted by order.
     pub fn run_analyzers(&mut self, status: &Status, output: &mut dyn Output) {
+        self.report_crashes(status);
+
         // Check if there are any working URLs
         if status.get_number_of_working_visited_urls() == 0 {
             let error_message =
@@ -171,6 +228,17 @@ impl AnalysisManager {
 
         result
     }
+}
+
+/// The first line of a panic's message.
+fn panic_message(panic: &(dyn Any + Send)) -> String {
+    panic
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic.downcast_ref::<&str>().copied())
+        .and_then(|message| message.lines().next())
+        .unwrap_or("unknown")
+        .to_string()
 }
 
 impl Default for AnalysisManager {

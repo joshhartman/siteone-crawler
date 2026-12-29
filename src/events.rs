@@ -284,6 +284,7 @@ const ISSUES: &[(&str, &str)] = &[
     ),
     ("markdown-combine-error", "Single-file Markdown failed"),
     ("accessibility-report-failed", "Accessibility report failed"),
+    ("analyzer-crashed", "Analyzer crashed"),
 ];
 
 /// Pulls the path out of a summary message.
@@ -360,6 +361,7 @@ fn code_to_kind(code: &str) -> &'static str {
         c if c.starts_with("offline") => "offline",
         c if c.starts_with("markdown") => "markdown",
         c if c.starts_with("accessibility") => "accessibility",
+        c if c.starts_with("analyzer") => "analysis",
         _ => "other",
     }
 }

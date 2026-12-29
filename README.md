@@ -1408,7 +1408,7 @@ The `--ci` flag enables a quality gate that evaluates configurable thresholds af
 | Code | Meaning |
 |------|---------|
 | `0` | Success (with `--ci` this also means all quality thresholds passed) |
-| `1` | Runtime error |
+| `1` | Runtime error, also when an internal error during the crawl made reports or exports impossible |
 | `2` | Help/version displayed |
 | `3` | No pages crawled (e.g. DNS failure, timeout, connection refused) |
 | `10` | CI/CD quality gate failed |

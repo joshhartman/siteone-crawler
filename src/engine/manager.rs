@@ -88,7 +88,8 @@ impl Manager {
     }
 
     /// Run the complete crawl process: init, crawl, analyze, export, summarize.
-    /// Returns an exit code: 0 = success, 10 = CI gate failed.
+    /// Returns an exit code: 0 = success, 1 = results lost to an internal error, 3 = no pages
+    /// crawled, 10 = CI gate failed.
     pub async fn run(&mut self) -> CrawlerResult<i32> {
         let options = self.options.clone();
 
@@ -336,6 +337,21 @@ impl Manager {
         let exit_code = self.run_post_crawl(&crawler).await;
         crate::events::phase("analysis", crate::events::PhaseState::Finished);
 
+        // A panic while one of these was locked makes every later `lock()` fail, and the analysis,
+        // reports and exports that need it were skipped. Such a run must not pass for a success.
+        let results_lost = crawler.get_status().is_poisoned()
+            || crawler.get_output().is_poisoned()
+            || crawler.get_analysis_manager().is_poisoned()
+            || crawler.get_content_processor_manager().is_poisoned();
+        let error = results_lost.then(|| {
+            "An internal error during the crawl made its results unusable, so reports or exports are missing or incomplete."
+                .to_string()
+        });
+        if let Some(error) = &error {
+            eprintln!("ERROR: {}", error);
+        }
+        let exit_code = if results_lost { 1 } else { exit_code };
+
         crate::events::emit(crate::events::Event::RunFinished {
             outcome: match exit_code {
                 0 if crawler.was_interrupted() => "cancelled",
@@ -346,7 +362,7 @@ impl Manager {
             exit_code,
             ms: crawl_started.elapsed().as_millis() as u64,
             interrupted: crawler.was_interrupted(),
-            error: None,
+            error,
         });
 
         Ok(exit_code)
