@@ -22,9 +22,6 @@ jobs:
   build:
     name: Build ${{ matrix.artifact_suffix }}
     runs-on: ${{ matrix.os }}
-    env:
-      # A repository without the Apple secrets (a fork) builds the macOS binaries unsigned
-      HAS_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE_BASE64 != '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -39,16 +36,6 @@ jobs:
             artifact_suffix: linux-arm64
             archive: tar.gz
             cross: true
-
-          - target: x86_64-apple-darwin
-            os: macos-latest
-            artifact_suffix: macos-x64
-            archive: tar.gz
-
-          - target: aarch64-apple-darwin
-            os: macos-latest
-            artifact_suffix: macos-arm64
-            archive: tar.gz
 
           - target: x86_64-pc-windows-msvc
             os: windows-latest
@@ -132,81 +119,6 @@ jobs:
           else
             cargo build --release --target ${{ matrix.target }}
           fi
-
-      # ── macOS Code Signing & Notarization ──────────────────────────
-      - name: Import Apple certificate
-        if: runner.os == 'macOS' && env.HAS_APPLE_CERTIFICATE == 'true'
-        env:
-          CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
-          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-        run: |
-          CERTIFICATE_PATH="$RUNNER_TEMP/certificate.p12"
-          KEYCHAIN_PATH="$RUNNER_TEMP/signing.keychain-db"
-          KEYCHAIN_PASSWORD="$(openssl rand -hex 16)"
-
-          echo -n "$CERTIFICATE_BASE64" | base64 --decode -o "$CERTIFICATE_PATH"
-
-          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
-          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-
-          security import "$CERTIFICATE_PATH" \
-            -P "$CERTIFICATE_PASSWORD" \
-            -A -t cert -f pkcs12 \
-            -k "$KEYCHAIN_PATH"
-
-          security set-key-partition-list \
-            -S apple-tool:,apple: \
-            -k "$KEYCHAIN_PASSWORD" \
-            "$KEYCHAIN_PATH"
-
-          security list-keychain -d user -s "$KEYCHAIN_PATH"
-
-      - name: Sign macOS binary
-        if: runner.os == 'macOS' && env.HAS_APPLE_CERTIFICATE == 'true'
-        env:
-          SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-        run: |
-          BINARY="target/${{ matrix.target }}/release/siteone-crawler"
-
-          codesign --force --options runtime \
-            --sign "$SIGNING_IDENTITY" \
-            "$BINARY"
-
-          echo "Verifying signature..."
-          codesign --verify --verbose "$BINARY"
-          echo "Signature OK"
-
-      - name: Notarize macOS binary
-        if: runner.os == 'macOS' && env.HAS_APPLE_CERTIFICATE == 'true'
-        env:
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_ID_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: |
-          BINARY="target/${{ matrix.target }}/release/siteone-crawler"
-          NOTARIZE_ZIP="$RUNNER_TEMP/notarize.zip"
-
-          # ditto is required — Apple's notary service rejects zip-created archives
-          ditto -c -k --keepParent "$BINARY" "$NOTARIZE_ZIP"
-
-          echo "Submitting for notarization..."
-          xcrun notarytool submit "$NOTARIZE_ZIP" \
-            --apple-id "$APPLE_ID" \
-            --password "$APPLE_ID_PASSWORD" \
-            --team-id "$APPLE_TEAM_ID" \
-            --wait
-
-          echo "Notarization complete"
-
-      - name: Clean up keychain
-        if: runner.os == 'macOS' && always()
-        run: |
-          KEYCHAIN_PATH="$RUNNER_TEMP/signing.keychain-db"
-          if [ -f "$KEYCHAIN_PATH" ]; then
-            security delete-keychain "$KEYCHAIN_PATH"
-          fi
-      # ────────────────────────────────────────────────────────────────
 
       - name: Package (Unix)
         if: matrix.archive == 'tar.gz'
@@ -487,8 +399,6 @@ jobs:
             | Linux | arm64 | `siteone-crawler-v${{ steps.version.outputs.version }}-linux-arm64.tar.gz` |
             | Linux | x64 (musl/static) | `siteone-crawler-v${{ steps.version.outputs.version }}-linux-musl-x64.tar.gz` |
             | Linux | arm64 (musl/static) | `siteone-crawler-v${{ steps.version.outputs.version }}-linux-musl-arm64.tar.gz` |
-            | macOS | arm64 (Apple Silicon) | `siteone-crawler-v${{ steps.version.outputs.version }}-macos-arm64.tar.gz` |
-            | macOS | x64 (Intel) | `siteone-crawler-v${{ steps.version.outputs.version }}-macos-x64.tar.gz` |
             | Windows | x64 | `siteone-crawler-v${{ steps.version.outputs.version }}-win-x64.zip` |
             | Windows | arm64 | `siteone-crawler-v${{ steps.version.outputs.version }}-win-arm64.zip` |
             | Windows app (GUI + crawler) | x64 | `siteone-crawler-gui-v${{ steps.version.outputs.version }}-win-x64.zip` |
