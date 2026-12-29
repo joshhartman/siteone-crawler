@@ -1490,8 +1490,11 @@ fn toolbar(ui: &mut Ui, view: &RunView<'_>, broken: &mut BrokenUi, focus: bool, 
     // The views and the filter do not fit one line in a small window. After the crawl the line
     // must also hold Link report and the actions of a selection: their room is counted whether or
     // not rows are selected, so that ticking a checkbox never moves the table under the pointer.
-    // The By page chip takes its room on either line.
-    let room = if options.len() > 5 { 1_400.0 } else { 1_080.0 } + if view.live { 0.0 } else { 380.0 } + 100.0;
+    // The By page chip takes its room on either line, the status filter's chip while it is shown.
+    let room = if options.len() > 5 { 1_400.0 } else { 1_080.0 }
+        + if view.live { 0.0 } else { 380.0 }
+        + 100.0
+        + class_chip_room(broken);
     let two_lines = ui.available_width() < room;
     let mut scope = broken.filter.scope;
     if two_lines {
@@ -1533,16 +1536,29 @@ fn layout_switch(ui: &mut Ui, broken: &mut BrokenUi) {
     }
 }
 
+/// The room of the status filter's chip on the filter line (0 while it is not shown).
+fn class_chip_room(broken: &BrokenUi) -> f32 {
+    if broken.filter.class.is_some() { 110.0 } else { 0.0 }
+}
+
 /// The text filter, the status-class chip, Copy list and the row count.
 fn filter_row(ui: &mut Ui, view: &RunView<'_>, broken: &mut BrokenUi, focus: bool, actions: &mut Vec<RunAction>) {
     let p = theme::palette(ui);
     ui.spacing_mut().item_spacing.x = 6.0;
     ui.label(icons::ICON_SEARCH.rich_text().size(18.0).color(p.text_weak));
+    // The field gives way in a small window: the right end of the line keeps its room, again
+    // whether or not rows are selected (*Remove from queue* is the wider of the queue buttons).
+    let actions_room = match (view.live, broken.filter.scope) {
+        (true, _) => 310.0,
+        (false, Scope::RetryQueue) => 645.0,
+        (false, _) => 605.0,
+    };
+    let field = (ui.available_width() - actions_room - class_chip_room(broken)).clamp(80.0, 220.0);
     let response = ui
         .add(
             egui::TextEdit::singleline(&mut broken.filter.text)
                 .hint_text("Filter URL, text or page")
-                .desired_width(220.0)
+                .desired_width(field)
                 .margin(egui::vec2(8.0, 5.0)),
         )
         .accessible_name("Filter links");
@@ -1553,7 +1569,7 @@ fn filter_row(ui: &mut Ui, view: &RunView<'_>, broken: &mut BrokenUi, focus: boo
         let label = match class {
             StatusClass::ClientError => "Only 4xx",
             StatusClass::ServerError => "Only 5xx",
-            _ => "Only failed requests",
+            _ => "Only failed",
         };
         let clear = ui
             .add(

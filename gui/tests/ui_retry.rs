@@ -18,6 +18,7 @@ use siteone_crawler_gui::model::config::Value;
 use siteone_crawler_gui::model::history::RunRecord;
 use siteone_crawler_gui::model::link_check::CheckReport;
 use siteone_crawler_gui::model::retry::RetryState;
+use siteone_crawler_gui::model::run_state::StatusClass;
 use siteone_crawler_gui::ui::run::broken::Scope;
 use siteone_crawler_gui::ui::run::{Tab, broken_pages, broken_rows};
 use ui_common::runs::{self, PassScript};
@@ -501,4 +502,86 @@ fn a_view_emptied_by_a_retry_says_what_it_covers() {
     // Not "No broken links found": assets and external links are still broken.
     assert!(shows_text(&harness, "No broken internal pages"));
     assert!(!shows_text(&harness, "No broken links found"));
+}
+
+/// The rows of the filter line from left to right, with their place in the window.
+fn filter_line(harness: &Harness<'_, App>) -> Vec<(String, egui::Rect)> {
+    let mut items: Vec<(String, egui::Rect)> = [
+        (Role::TextInput, "Filter links"),
+        (Role::Button, "Show every status"),
+        (Role::Button, "Clear selection"),
+        (Role::Button, "Retry now"),
+        (Role::Button, "Add to queue"),
+        (Role::Button, "Remove from queue"),
+        (Role::Button, "Link report"),
+        (Role::Button, "Copy list"),
+    ]
+    .into_iter()
+    .filter_map(|(role, label)| {
+        let node = harness.query_by_role_and_label(role, label)?;
+        Some((label.to_string(), node.rect()))
+    })
+    .collect();
+    let line = items[0].1;
+    items.extend(
+        harness
+            .query_all_by_role(Role::Label)
+            .filter(|node| node.rect().center().y > line.top() && node.rect().center().y < line.bottom())
+            .filter_map(|node| Some((node.value()?, node.rect())))
+            .filter(|(text, _)| text.ends_with("selected") || text.contains("broken link") || text.contains(" of ")),
+    );
+    items.sort_by(|a, b| a.1.left().total_cmp(&b.1.left()));
+    items
+}
+
+/// The status filter's chip takes room on the filter line: nothing on it may lie over anything
+/// else, at any window width, with and without a selection.
+#[test]
+fn the_filter_line_never_overlaps() {
+    let env = Env::new();
+    let mut app = env.app();
+    let _control = runs::finished(&mut app);
+    let mut harness = harness(app, LARGE, egui::Theme::Light);
+    settle(&mut harness);
+    click(&mut harness, Role::Tab, "Link checker");
+    let mut problems = Vec::new();
+    for queue in [false, true] {
+        if queue {
+            harness.state_mut().enqueue_retries(&[runs::FIXTURE_404.to_string()]);
+        }
+        for scope in [Scope::AllBroken, Scope::RetryQueue] {
+            if scope == Scope::RetryQueue && !queue {
+                continue;
+            }
+            for class in [None, Some(StatusClass::ClientError), Some(StatusClass::Error)] {
+                for select_all in [false, true] {
+                    let broken = &mut harness.state_mut().run_ui.broken;
+                    broken.filter.scope = scope;
+                    broken.filter.class = class;
+                    settle(&mut harness);
+                    if select_all && !broken_rows(harness.state()).is_empty() {
+                        click(&mut harness, Role::CheckBox, "Select all shown rows");
+                    }
+                    for width in (1000..=2200).step_by(20) {
+                        harness.set_size(egui::vec2(width as f32, 820.0));
+                        settle(&mut harness);
+                        let items = filter_line(&harness);
+                        for pair in items.windows(2) {
+                            let gap = pair[1].1.left() - pair[0].1.right();
+                            if gap < 4.0 {
+                                problems.push(format!(
+                                    "{width} px, {scope:?}, {class:?}, selected {select_all}: {} / {}: {gap}",
+                                    pair[0].0, pair[1].0
+                                ));
+                            }
+                        }
+                    }
+                    if select_all && selected(&harness) > 0 {
+                        click(&mut harness, Role::Button, "Clear selection");
+                    }
+                }
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
