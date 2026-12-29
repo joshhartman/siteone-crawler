@@ -289,8 +289,9 @@ impl HttpClient {
         Ok(result)
     }
 
-    /// Get cached HTTP response
-    fn get_from_cache(&self, cache_key: &str) -> Option<HttpResponse> {
+    /// The stored answer of a cache key, if a request would be answered from it: not expired and not
+    /// an error that is requested again.
+    fn read_cached(&self, cache_key: &str) -> Option<CachedResponse> {
         let cache_file = self.get_cache_file_path(cache_key)?;
 
         let cache_path = Path::new(&cache_file);
@@ -318,6 +319,13 @@ impl HttpClient {
         if matches!(cached.status_code, 429 | 500 | 502 | 503 | -1 | -2 | -3 | -4) {
             return None;
         }
+
+        Some(cached)
+    }
+
+    /// Get cached HTTP response
+    fn get_from_cache(&self, cache_key: &str) -> Option<HttpResponse> {
+        let cached = self.read_cached(cache_key)?;
 
         let mut headers = HashMap::new();
         for (k, v) in &cached.headers {
@@ -436,10 +444,7 @@ impl HttpClient {
             extension.as_deref(),
             use_http_auth_if_configured,
         );
-        match self.get_cache_file_path(&cache_key) {
-            Some(file) => Path::new(&file).is_file() && !self.is_cache_file_expired(Path::new(&file)),
-            None => false,
-        }
+        self.read_cached(&cache_key).is_some()
     }
 
     /// Whether a cache file is older than the TTL, so the URL is requested again.
@@ -1213,6 +1218,36 @@ mod tests {
                 "identity",
                 with_credentials,
             ));
+        }
+    }
+
+    /// A stored answer that is never served (e.g. a 503 of a rate limit) does not count as cached:
+    /// its URL is requested again, and the crawl must not skip the delay before that request.
+    #[test]
+    fn a_stored_error_does_not_count_as_cached() {
+        let cache = tempfile::tempdir().unwrap();
+        let dir = cache.path().to_string_lossy().into_owned();
+        let client = HttpClient::new(None, None, Some(dir), false, None, false);
+        let args = ["example.com", "443", "https", "/page", "GET", "agent", "*/*", "gzip"].map(String::from);
+        let key = client.get_cache_key("example.com", 443, &args, None, false);
+        let is_cached = |status_code: i32| {
+            let answer = HttpResponse::new("/page".to_string(), status_code, None, HashMap::new(), 0.1);
+            client.save_to_cache(&key, &answer).unwrap();
+            client.is_url_cached(
+                "example.com",
+                443,
+                "https",
+                "/page",
+                "GET",
+                "agent",
+                "*/*",
+                "gzip",
+                false,
+            )
+        };
+        assert!(is_cached(200) && is_cached(404));
+        for status_code in [429, 500, 502, 503, -2] {
+            assert!(!is_cached(status_code), "{status_code}");
         }
     }
 
