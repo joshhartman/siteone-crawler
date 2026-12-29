@@ -1363,8 +1363,7 @@ fn parse_phone_numbers_from_html(html: &str, only_non_clickable: bool) -> Vec<St
     for re in &phone_regexes {
         for m in re.find_iter(&text) {
             // The word the match stands in: one with a slash is a URL or a path shown as text
-            let before = &text[..m.start()];
-            let word_start = before.len() - before.chars().rev().take_while(|c| !is_text_end(*c)).count();
+            let word_start = text[..m.start()].trim_end_matches(|c| !is_text_end(c)).len();
             let word_end = text[m.end()..].find(is_text_end).map_or(text.len(), |at| m.end() + at);
             if text[word_start..word_end].contains('/') {
                 continue;
@@ -1474,6 +1473,11 @@ mod tests {
         // After a wide space and a word that is not ASCII
         assert_eq!(
             phones("<p>T\u{e9}l\u{e9}phone\u{2003}123-456-7890</p>"),
+            (found(&["123-456-7890"]), found(&["123-456-7890"]))
+        );
+        // Right behind characters of more than one byte (a page in Chinese, a font served as HTML)
+        assert_eq!(
+            phones("<p>\u{7535}\u{8bdd}123-456-7890</p>"),
             (found(&["123-456-7890"]), found(&["123-456-7890"]))
         );
     }
