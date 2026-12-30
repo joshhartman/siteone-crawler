@@ -16,9 +16,12 @@ Toolchain 1.96.0 (pinned by `rust-toolchain.toml`), MSVC.
 
 ```
 cargo build -p siteone-crawler-gui                  # debug  → target\debug\siteone-crawler-gui.exe
-cargo build --release -p siteone-crawler-gui        # release → target\release\siteone-crawler-gui.exe
-cargo build --release                               # the crawler → target\release\siteone-crawler.exe
+cargo build --release -p siteone-crawler -p siteone-crawler-gui   # release → both exes in target\release\
 ```
+
+Build both in one command: two separate commands compile many dependencies twice. With less than
+16 GB of RAM, add `-j 2` (about 3.5 GB at the peak instead of up to about 5 GB, but roughly twice the
+time) and close other large programs.
 
 The GUI needs the crawler binary. It looks, in this order, at the path set in Settings, at
 `siteone-crawler.exe` **next to the GUI's exe**, and on `PATH`. Building both in the same profile
