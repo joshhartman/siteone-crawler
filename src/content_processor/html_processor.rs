@@ -294,6 +294,10 @@ fn value_in_markup(attributes: &str) -> Regex {
     .unwrap()
 }
 
+/// The start of what stands between two strings of a script (`' + url + '`, `'.concat(url, '`): a value
+/// read there between two quotes is code, no URL starts like this.
+static RE_SCRIPT_CODE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\s*(?:[+,;:)\]}=&|]|\.\w+\()").unwrap());
+
 static RE_META_URL: Lazy<Regex> =
     Lazy::new(|| Regex::new(r#"(?im)(<meta[^>]*)(url)\s*(=)\s*(['"]?)([^'">]+)['"]?(")"#).unwrap());
 
@@ -896,18 +900,31 @@ impl HtmlProcessor {
         }
         let replace_callback =
             |caps: &regex::Captures| -> String { replace(&caps[0], [1, 2, 3, 4, 5, 6].map(|i| group(caps, i))) };
-        // In the text of a script, a value that opens with one kind of quote and is followed by
-        // the other kind is the start of a URL that the script joins to something
-        // (`'<a href="/p/' + id + '">'`): the quote ends a string of the script. It stays as written.
+        // In the text of a script a quote may end a string of the script, and what follows is code that
+        // the URL is joined with. Such a value stays as written:
+        // - `'<a href="/p/' + id + '">'`: it opens with one kind of quote, the other kind follows
+        // - `'<a href=/p/' + id + '>'`, `"<a href=\"/p\">"`: it has no quote before it, but one after it
+        // - `'<a href=' + url + '>'`: it is the code between two strings
+        // - `a.href = "/p/" + id`: the string that a property is set to goes on
         let replace_in_script = |caps: &regex::Captures| -> String {
-            let after_value = caps.get(5).and_then(|value| {
-                caps[0][value.end() - caps.get(0).map_or(0, |m| m.start())..]
-                    .chars()
-                    .next()
+            let value = group(caps, 5);
+            let after_value = caps.get(5).map_or("", |value| {
+                &caps[0][value.end() - caps.get(0).map_or(0, |m| m.start())..]
             });
-            match (group(caps, 4), after_value) {
-                ("\"", Some('\'')) | ("'", Some('"')) => caps[0].to_string(),
-                _ => replace_callback(caps),
+            let is_joined = match group(caps, 4) {
+                "" => after_value.starts_with(['"', '\'']) && !value.contains(|c: char| c.is_ascii_whitespace()),
+                quote => {
+                    let after_quote = after_value.strip_prefix(quote);
+                    (after_quote.is_none() && after_value.starts_with(['"', '\'']))
+                        || RE_SCRIPT_CODE.is_match(value)
+                        || (group(caps, 1) == "."
+                            && after_quote.is_some_and(|code| code.trim_start().starts_with(['+', '.'])))
+                }
+            };
+            if is_joined {
+                caps[0].to_string()
+            } else {
+                replace_callback(caps)
             }
         };
         // Outside the scripts a quoted value that holds the other kind of quote is read to its
@@ -951,6 +968,9 @@ impl HtmlProcessor {
             let remove_crossorigin = remove_cross_origins && !needs_crossorigin(tag, in_script);
             let attributes = RE_TAG_ATTRIBUTE.replace_all(&tag[2], |attribute: &regex::Captures| {
                 let name = &attribute[2];
+                if in_script && is_joined_in_script(attribute) {
+                    return attribute[0].to_string();
+                }
                 if (is_local && name.eq_ignore_ascii_case("integrity"))
                     || (remove_crossorigin && name.eq_ignore_ascii_case("crossorigin"))
                 {
@@ -1702,6 +1722,15 @@ fn unquoted_link_attributes<'a>(html: &'a str, name: &str) -> Vec<(&'a str, &'a 
         }
     }
     found
+}
+
+/// Whether the value of an attribute captured by `RE_TAG_ATTRIBUTE` in the text of a script is code of the
+/// script or joined to it (`crossorigin=' + value + '`), not just text of the tag.
+fn is_joined_in_script(attribute: &regex::Captures) -> bool {
+    (3..=5).filter_map(|i| attribute.get(i)).any(|value| {
+        let value = value.as_str();
+        RE_SCRIPT_CODE.is_match(value) || value.replace("\\\"", "").replace("\\'", "").contains(['"', '\''])
+    })
 }
 
 /// The URL of a tag matched by `RE_LINK_OR_SCRIPT_TAG`, as the browser reads it. `None` without one, or
@@ -3057,6 +3086,55 @@ mod tests {
             .expect("the stylesheet");
         let offsets: Vec<_> = found.get_urls().values().map(|url| url.offset).collect();
         assert_eq!(offsets, [html.rfind("/a.css")]);
+    }
+
+    #[test]
+    fn urls_joined_in_scripts_stay_as_written_offline() {
+        let processor = HtmlProcessor::new(make_config());
+        let page = ParsedUrl::parse("https://example.com/blog/", None);
+        let convert = |script: &str| {
+            let mut html = format!("<script>{script}</script>");
+            processor.apply_content_changes_for_offline_version(&mut html, ContentTypeId::Html, &page, true);
+            html["<script>".len()..html.len() - "</script>".len()].to_string()
+        };
+        for script in [
+            "x = '<a href=/about/' + 1 + '>';",
+            r#"x = "<a href=/about/"+id+" class=b>";"#,
+            "x = '<a href=' + url + '>';",
+            r#"x = "<a href="+url+">x</a>";"#,
+            "x = '<a href='.concat(url, '>');",
+            "x = ['<a href=', url, '>'].join('');",
+            r#"x = "<a href=\"/about\">x</a>";"#,
+            r"x = '<a href=\'/p/' + id + '\'>x</a>';",
+            r"x = '<script src=/js/'+n+'.js><\/script>';",
+            "x = '<link rel=preload as=image imagesrcset=/i/'+n+'.png>';",
+            r#"a.href = "/p/" + id;"#,
+            "a.src='/js/'.concat(n);",
+            "x = '<link href=\"/' + n + '\" integrity=sha384-'+ h +' crossorigin='+f('a')+'>';",
+            "x = '<link href=\"../a.css\" integrity=sha384-'+ h +' crossorigin='+f('a')+'>';",
+        ] {
+            assert_eq!(convert(script), script);
+        }
+        // Complete URLs are still rewritten
+        for (script, expected) in [
+            ("x = '<a href=/about>x</a>';", "x = '<a href=../about.html>x</a>';"),
+            (
+                "x = '<a href=/about class=' + c + '>x</a>';",
+                "x = '<a href=../about.html class=' + c + '>x</a>';",
+            ),
+            (
+                r#"x = "<a href='/about'>x</a>";"#,
+                r#"x = "<a href='../about.html'>x</a>";"#,
+            ),
+            (r#"a.src = "/js/a.js"; b = 1 + 1;"#, r#"a.src="../js/a.js"; b = 1 + 1;"#),
+            ("x = `<a href=\"/p/${id}\">`;", "x = `<a href=\"../p/${id}.html\">`;"),
+            (
+                r#"x = "<link href='/a.css' integrity=\"sha384-a\" crossorigin=\"anonymous\">";"#,
+                r#"x = "<link href='../a.css'>";"#,
+            ),
+        ] {
+            assert_eq!(convert(script), expected, "from {script}");
+        }
     }
 
     #[test]
