@@ -488,6 +488,9 @@ impl HtmlProcessor {
         for (_, value) in RE_IMAGESRCSET.matches(html, scripts) {
             srcset_values.push((value, None));
         }
+        for (_, value) in unquoted_link_attributes(html, "imagesrcset") {
+            srcset_values.push((value, None));
+        }
 
         let mut srcset_hits: Vec<Hit> = Vec::new();
         for (srcset, alt) in srcset_values {
@@ -593,6 +596,19 @@ impl HtmlProcessor {
             // Only include if no rel= attribute or rel="stylesheet"
             let full_lower = html[tag].to_lowercase();
             if !RE_REL_ATTR.is_match(&full_lower) || full_lower.contains("stylesheet") {
+                stylesheet_urls.push(Hit::at(html, href, None));
+            }
+        }
+        for (attributes, href) in unquoted_link_attributes(html, "href") {
+            // The same rule, without the URL itself: /stylesheet-guide is no stylesheet
+            let href_start = href.as_ptr() as usize - attributes.as_ptr() as usize;
+            let others = format!(
+                "{} {}",
+                &attributes[..href_start],
+                &attributes[href_start + href.len()..]
+            )
+            .to_lowercase();
+            if !RE_REL_ATTR.is_match(&others) || others.contains("stylesheet") {
                 stylesheet_urls.push(Hit::at(html, href, None));
             }
         }
@@ -1665,6 +1681,27 @@ fn image_attribute_value<'a>(attribute: &regex::Captures<'a>, in_script: bool) -
         return None;
     }
     Some((quote, value))
+}
+
+/// The attributes of each `<link>` of `html` whose attribute `name` has a value without quotes, and that
+/// value. Not a value with a quote in it: in a script that is a URL built from pieces
+/// (`'<link href=/css/' + name + '.css>'`).
+fn unquoted_link_attributes<'a>(html: &'a str, name: &str) -> Vec<(&'a str, &'a str)> {
+    let mut found = Vec::new();
+    for part in split_at_scripts(html) {
+        for tag in RE_LINK_OR_SCRIPT_TAG.captures_iter(part) {
+            let attributes = tag.get(2).map_or("", |m| m.as_str());
+            if tag[1].eq_ignore_ascii_case("link")
+                && let Some(attribute) = RE_TAG_ATTRIBUTE
+                    .captures_iter(attributes)
+                    .find(|attribute| attribute[2].eq_ignore_ascii_case(name))
+                && let Some(("", value)) = image_attribute_value(&attribute, true)
+            {
+                found.push((attributes, value));
+            }
+        }
+    }
+    found
 }
 
 /// The URL of a tag matched by `RE_LINK_OR_SCRIPT_TAG`, as the browser reads it. `None` without one, or
@@ -2979,6 +3016,47 @@ mod tests {
             processor.apply_content_changes_for_offline_version(&mut html, ContentTypeId::Html, &page, false);
             assert_eq!(html, expected, "from {tag}");
         }
+    }
+
+    #[test]
+    fn link_files_with_an_unquoted_url_are_extracted() {
+        let processor = HtmlProcessor::new(make_config());
+        for tag in [
+            "<link rel=stylesheet href=/a.css>",
+            r#"<link rel="stylesheet" href=/a.css media="all">"#,
+            "<LINK HREF=/a.css\n  REL=StyleSheet>",
+            "<link href = /a.css type='text/css' rel='stylesheet'/>",
+            "<link data-href=x rel=stylesheet href=/a.css>",
+            r#"<link rel=stylesheet data-href=x href="/a.css">"#,
+            "<link rel=preload as=style href=/a.css onload=\"this.rel='stylesheet'\">",
+            "<link href=/a.css>",
+            "<link rel=preload as=image imagesrcset=/a.css>",
+            r#"<script>var a = "<link rel=stylesheet href=/a.css>";</script>"#,
+        ] {
+            let found = found_urls_by_source(&processor, tag);
+            let urls: Vec<&str> = found.iter().map(|(url, _)| url.as_str()).collect();
+            assert_eq!(urls, ["/a.css"], "in {tag}");
+        }
+        for tag in [
+            "<link rel=canonical href=/page>",
+            "<link rel=canonical href=/stylesheet-guide>",
+            "<link rel=alternate hreflang=cs href=/cs/>",
+            r#"<link rel=canonical title="a href=/b.css b" href=/page>"#,
+            "<script>var a = '<link rel=stylesheet href=/css/' + name + '.css>';</script>",
+            "<script>var a = '<link rel=stylesheet href=/css/'+name+'.css>';</script>",
+            r#"<script>var a = "<link rel=\"stylesheet\" href=\"/a.css\">";</script>"#,
+            "<script>var a = '<link rel=preload imagesrcset=/i/'+name+'.png>';</script>",
+        ] {
+            assert_eq!(found_urls_by_source(&processor, tag), [], "in {tag}");
+        }
+        // --link-details: the offset is where the URL stands
+        let html = "<link rel=canonical href=/a.css><link rel=stylesheet href=/a.css>";
+        let source = ParsedUrl::parse("https://example.com/", None);
+        let found = link_details_processor()
+            .find_urls(html, &source)
+            .expect("the stylesheet");
+        let offsets: Vec<_> = found.get_urls().values().map(|url| url.offset).collect();
+        assert_eq!(offsets, [html.rfind("/a.css")]);
     }
 
     #[test]
