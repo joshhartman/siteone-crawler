@@ -3585,7 +3585,7 @@ fn force_relative_urls_exports_variant_references_of_external_stylesheets() {
 
 /// The export rewrites the `url()` of a downloaded stylesheet, so the Subresource Integrity checksum
 /// of the page no longer matches the exported file and the browser would refuse to load it. A tag
-/// that still leads to the remote file keeps its checksum.
+/// that still leads to the remote file keeps its checksum, and the `crossorigin` it is checked with.
 #[test]
 fn offline_export_removes_integrity_of_downloaded_files() {
     let tmp = TempDir::new("offline-integrity");
@@ -3599,7 +3599,7 @@ fn offline_export_removes_integrity_of_downloaded_files() {
             r#"<html><head><title>Home</title>
 <link rel="stylesheet" href="http://cdn.test:{port}/style.css" integrity="sha384-css" crossorigin="anonymous">
 <script src="http://cdn.test:{port}/app.js" integrity="sha384-js" crossorigin="anonymous"></script>
-<link rel="stylesheet" href="http://remote.test/remote.css" integrity="sha384-remote">
+<link rel="stylesheet" href="http://remote.test/remote.css" integrity="sha384-remote" crossorigin="anonymous">
 </head><body>Home</body></html>"#
         ),
     )
@@ -3639,7 +3639,7 @@ fn offline_export_removes_integrity_of_downloaded_files() {
     for expected in [
         r#"href="_cdn.test/style.css""#,
         r#"src="_cdn.test/app.js""#,
-        r#"href="http://remote.test/remote.css" integrity="sha384-remote""#,
+        r#"href="http://remote.test/remote.css" integrity="sha384-remote" crossorigin="anonymous">"#,
     ] {
         assert!(index.contains(expected), "missing {expected} in {index}");
     }

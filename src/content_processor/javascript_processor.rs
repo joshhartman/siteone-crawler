@@ -8,7 +8,7 @@ use regex::Regex;
 
 use crate::content_processor::base_processor::{ProcessorConfig, is_relevant};
 use crate::content_processor::content_processor::ContentProcessor;
-use crate::content_processor::html_processor::JS_VARIABLE_NAME_URL_DEPTH;
+use crate::content_processor::html_processor::{JS_VARIABLE_NAME_URL_DEPTH, tags_that_need_crossorigin};
 use crate::engine::found_url::UrlSource;
 use crate::engine::found_urls::FoundUrls;
 use crate::engine::parsed_url::ParsedUrl;
@@ -394,11 +394,25 @@ impl ContentProcessor for JavaScriptProcessor {
         content: &mut String,
         content_type: ContentTypeId,
         _url: &ParsedUrl,
-        _remove_unwanted_code: bool,
+        remove_unwanted_code: bool,
     ) {
-        // Replace crossorigin keyword (case-insensitive)
+        // Replace crossorigin keyword (case-insensitive), except in the tags the HtmlProcessor has left it in
         if RE_CROSSORIGIN.is_match(content) {
-            *content = RE_CROSSORIGIN.replace_all(content, "_SiteOne_CO_").to_string();
+            let kept = if content_type == ContentTypeId::Html && remove_unwanted_code {
+                tags_that_need_crossorigin(content)
+            } else {
+                Vec::new()
+            };
+            *content = RE_CROSSORIGIN
+                .replace_all(content, |caps: &regex::Captures| {
+                    let keyword = caps.get_match();
+                    if kept.iter().any(|tag| tag.contains(&keyword.start())) {
+                        keyword.as_str().to_string()
+                    } else {
+                        "_SiteOne_CO_".to_string()
+                    }
+                })
+                .to_string();
         }
 
         // When preserving URLs or disabling URL rewriting, skip webpack path transformations

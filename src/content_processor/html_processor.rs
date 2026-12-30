@@ -313,12 +313,6 @@ static RE_EXTERNAL_SCRIPT: Lazy<Regex> =
 
 static RE_EXTERNAL_URL: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)^(https?:)?//").unwrap());
 
-static RE_CROSSORIGIN_LINK: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r#"(?i)(<link[^>]+)\s*crossorigin(\s*=\s*["']?.*?["']?)?(\s*[^>]*>)"#).unwrap());
-
-static RE_CROSSORIGIN_SCRIPT: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r#"(?i)(<script[^>]+)\s*crossorigin(\s*=\s*["']?.*?["']?)?(\s*[^>]*>)"#).unwrap());
-
 /// `<link>` and `<script>` start tags, read like `RE_IMG_OR_SOURCE_TAG`: 1 = tag name, 2 = attributes.
 static RE_LINK_OR_SCRIPT_TAG: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r#"(?is)<(link|script)([\s/](?:[\s/]|[^\s/>=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>][^\s>]*)?)?)*)>"#)
@@ -914,28 +908,18 @@ impl HtmlProcessor {
 
     /// Remove `integrity` from the `<link>` and `<script>` tags that lead to a local file: the export
     /// changes the files it stores, so the checksum no longer matches and the browser refuses to load
-    /// them. Runs after the URL rewriting: a URL that is still absolute leads to the unchanged remote file.
-    fn remove_integrity_of_local_files(&self, html: &str) -> String {
+    /// them. With `remove_cross_origins` also `crossorigin`, except where `needs_crossorigin`. Runs after
+    /// the URL rewriting.
+    fn remove_integrity_and_crossorigin(&self, html: &str, remove_cross_origins: bool) -> String {
         let replace_tag = |tag: &regex::Captures, in_script: bool| {
-            let url_attribute = if tag[1].eq_ignore_ascii_case("link") {
-                "href"
-            } else {
-                "src"
-            };
-            let is_local = RE_TAG_ATTRIBUTE
-                .captures_iter(&tag[2])
-                .find(|attribute| attribute[2].eq_ignore_ascii_case(url_attribute))
-                .and_then(|attribute| image_attribute_value(&attribute, in_script).map(|(_, value)| value.to_string()))
-                .is_some_and(|value| {
-                    let url = decode_attribute_value(&value);
-                    let url = url.trim_ascii();
-                    !RE_EXTERNAL_URL.is_match(url) && !utils::has_non_http_scheme(url)
-                });
-            if !is_local {
-                return tag[0].to_string();
-            }
+            let is_local = link_or_script_url(tag, in_script)
+                .is_some_and(|url| !RE_EXTERNAL_URL.is_match(&url) && !utils::has_non_http_scheme(&url));
+            let remove_crossorigin = remove_cross_origins && !needs_crossorigin(tag, in_script);
             let attributes = RE_TAG_ATTRIBUTE.replace_all(&tag[2], |attribute: &regex::Captures| {
-                if attribute[2].eq_ignore_ascii_case("integrity") {
+                let name = &attribute[2];
+                if (is_local && name.eq_ignore_ascii_case("integrity"))
+                    || (remove_crossorigin && name.eq_ignore_ascii_case("crossorigin"))
+                {
                     String::new()
                 } else {
                     attribute[0].to_string()
@@ -996,13 +980,7 @@ impl HtmlProcessor {
                 .to_string();
         }
 
-        *html = self.remove_integrity_of_local_files(html);
-
-        // Remove crossorigin attributes
-        if remove_cross_origins {
-            *html = RE_CROSSORIGIN_LINK.replace_all(html, "$1$3").to_string();
-            *html = RE_CROSSORIGIN_SCRIPT.replace_all(html, "$1$3").to_string();
-        }
+        *html = self.remove_integrity_and_crossorigin(html, remove_cross_origins);
 
         // Remove analytics and social network scripts
         if remove_analytics || remove_socnets || remove_cookies_related {
@@ -1669,6 +1647,48 @@ fn image_attribute_value<'a>(attribute: &regex::Captures<'a>, in_script: bool) -
         return None;
     }
     Some((quote, value))
+}
+
+/// The URL of a tag matched by `RE_LINK_OR_SCRIPT_TAG`, as the browser reads it. `None` without one, or
+/// when a script builds it (`image_attribute_value`).
+fn link_or_script_url(tag: &regex::Captures, in_script: bool) -> Option<String> {
+    let url_attribute = if tag[1].eq_ignore_ascii_case("link") {
+        "href"
+    } else {
+        "src"
+    };
+    let attribute = RE_TAG_ATTRIBUTE
+        .captures_iter(tag.get(2)?.as_str())
+        .find(|attribute| attribute[2].eq_ignore_ascii_case(url_attribute))?;
+    let (_, value) = image_attribute_value(&attribute, in_script)?;
+    Some(decode_attribute_value(value).trim_ascii().to_string())
+}
+
+/// Whether a tag matched by `RE_LINK_OR_SCRIPT_TAG` leads to a remote file and has a checksum for it, which
+/// the browser can only check with `crossorigin`. Without a checksum the file also loads without it,
+/// and with it only from a server that allows the exported copy to read it.
+fn needs_crossorigin(tag: &regex::Captures, in_script: bool) -> bool {
+    let has_integrity = RE_TAG_ATTRIBUTE.captures_iter(&tag[2]).any(|attribute| {
+        attribute[2].eq_ignore_ascii_case("integrity")
+            && (3..=5).any(|value| attribute.get(value).is_some_and(|m| !m.as_str().trim().is_empty()))
+    });
+    has_integrity && link_or_script_url(tag, in_script).is_some_and(|url| RE_EXTERNAL_URL.is_match(&url))
+}
+
+/// Where the tags of `html` are that keep their `crossorigin` (`needs_crossorigin`), in order.
+pub(crate) fn tags_that_need_crossorigin(html: &str) -> Vec<Range<usize>> {
+    let mut tags = Vec::new();
+    let mut start = 0;
+    for (i, part) in split_at_scripts(html).into_iter().enumerate() {
+        for tag in RE_LINK_OR_SCRIPT_TAG.captures_iter(part) {
+            if needs_crossorigin(&tag, i % 2 == 1) {
+                let tag = tag.get_match();
+                tags.push(start + tag.start()..start + tag.end());
+            }
+        }
+        start += part.len();
+    }
+    tags
 }
 
 /// Decode HTML entities in URL attribute values.
@@ -2828,6 +2848,73 @@ mod tests {
         ] {
             assert_eq!(convert(unchanged), unchanged);
         }
+    }
+
+    #[test]
+    fn crossorigin_is_removed_except_from_remote_tags_with_integrity() {
+        let processor = HtmlProcessor::new(make_config());
+        let page = ParsedUrl::parse("https://example.com/blog/", None);
+        let convert = |tag: &str, remove_unwanted_code: bool| {
+            let mut html = format!("<html><head>{tag}</head><body></body></html>");
+            processor.apply_content_changes_for_offline_version(
+                &mut html,
+                ContentTypeId::Html,
+                &page,
+                remove_unwanted_code,
+            );
+            let end = html.find("<script>var ").expect("the script added to the head");
+            html["<html><head>".len()..end].to_string()
+        };
+        for (tag, expected) in [
+            (
+                r#"<link rel="stylesheet" href="/a.css" crossorigin="anonymous">"#,
+                r#"<link rel="stylesheet" href="../a.css">"#,
+            ),
+            (
+                "<link crossorigin='use-credentials' rel='stylesheet' href='/a.css'/>",
+                "<link rel='stylesheet' href='../a.css'/>",
+            ),
+            (
+                r#"<link rel="stylesheet" crossorigin=anonymous integrity="sha384-a" href="/a.css" media="all">"#,
+                r#"<link rel="stylesheet" href="../a.css" media="all">"#,
+            ),
+            (
+                r#"<SCRIPT TYPE="module" CrossOrigin SRC="/a.js"></SCRIPT>"#,
+                r#"<SCRIPT TYPE="module" SRC="../a.js"></SCRIPT>"#,
+            ),
+            (
+                r#"<script src="/a.js" crossorigin = "" defer></script>"#,
+                r#"<script src="../a.js" defer></script>"#,
+            ),
+        ] {
+            assert_eq!(convert(tag, true), expected, "from {tag}");
+        }
+        for (tag, expected) in [
+            (
+                r#"<link rel="preconnect" href="https://remote.example.org/" crossorigin>"#,
+                r#"<link rel="preconnect" href="https://remote.example.org/">"#,
+            ),
+            (
+                "<script CROSSORIGIN='anonymous' src='https://remote.example.org/a.js'></script>",
+                "<script src='https://remote.example.org/a.js'></script>",
+            ),
+            // The browser checks nothing with an empty checksum
+            (
+                r#"<script src="https://remote.example.org/a.js" integrity="" crossorigin="anonymous"></script>"#,
+                r#"<script src="https://remote.example.org/a.js" integrity=""></script>"#,
+            ),
+        ] {
+            assert_eq!(convert(tag, true), expected, "from {tag}");
+        }
+        for kept in [
+            r#"<link rel="stylesheet" href="https://remote.example.org/a.css" integrity="sha384-a" crossorigin="anonymous">"#,
+            "<script CROSSORIGIN INTEGRITY=sha384-a src='https://remote.example.org/a.js'></script>",
+        ] {
+            assert_eq!(convert(kept, true), kept);
+        }
+        // --offline-export-remove-unwanted-code=0
+        let kept = r#"<script src="../a.js" crossorigin="anonymous"></script>"#;
+        assert_eq!(convert(kept, false), kept);
     }
 
     #[test]
