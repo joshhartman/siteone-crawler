@@ -6,7 +6,7 @@ SiteOne Crawler is a powerful and easy-to-use **website analyzer, cloner, and co
 
 **Discover the SiteOne Crawler advantage:**
 
-*   **Run Anywhere:** Single native binary for **🪟 Windows**, **🍎 macOS**, and **🐧 Linux** (x64 & arm64). No runtime dependencies.
+*   **Run Anywhere:** Single native binary for **🪟 Windows** and **🐧 Linux** (x64 & arm64), and for **🍎 macOS** when built from source. No runtime dependencies.
 *   **Work Your Way:** Launch the binary without arguments for an **interactive wizard** 🧙 with 12 preset modes, use the extensive **command-line interface** 📟 ([releases](https://github.com/janreges/siteone-crawler/releases), [▶️ video](https://www.youtube.com/watch?v=25T_yx13naA&list=PL9mElgTe-s1Csfg0jXWmDS0MHFN7Cpjwp)) for automation and power, or enjoy the intuitive **desktop GUI application** 💻 ([GUI app](https://github.com/janreges/siteone-crawler-gui), [▶️ video](https://www.youtube.com/watch?v=rFW8LNEVNdw)) for visual control.
 *   **Rich Output Formats:** Interactive **HTML audit report** 📊 with sortable tables and quality scoring (0.0-10.0) (see [nextjs.org sample](https://crawler.siteone.io/html/2024-08-23/forever/cl8xw4r-fdag8wg-44dd.html)), detailed **JSON** for programmatic consumption, and human-readable **text** for terminal. Send HTML reports directly to your inbox via **built-in SMTP mailer** 📧.
 *   **CI/CD Integration:** Built-in **quality gate** (`--ci`) with configurable thresholds — exit code 10 on failure enables automated deployment blocking. Also useful for **cache warming** — crawling the entire site after deployment populates your reverse proxy/CDN cache.
@@ -32,7 +32,7 @@ GIF animation of the crawler in action (also available as a [▶️ video](https
     * [🌐 Browser rendering (optional)](#-browser-rendering-optional)
 - [🚀 Installation](#-installation)
     * [📦 Pre-built binaries](#-pre-built-binaries)
-    * [🍺 Homebrew (macOS / Linux)](#-homebrew-macos--linux)
+    * [🍺 Homebrew (Linux)](#-homebrew-linux)
     * [🐧 Debian / Ubuntu (apt)](#-debian--ubuntu-apt)
     * [🎩 Fedora / RHEL (dnf)](#-fedora--rhel-dnf)
     * [🦎 openSUSE / SLES (zypper)](#-opensuse--sles-zypper)
@@ -103,7 +103,7 @@ The following features are summarized in greater detail:
 
 ### 🕷️ Crawler
 
-- **all major platforms** supported without dependencies (🐧 Linux, 🪟 Windows, 🍎 macOS, arm64) — single native binary
+- **all major platforms** supported without dependencies (🐧 Linux, 🪟 Windows, arm64, and 🍎 macOS built from source) — single native binary
 - has incredible **🚀 native Rust performance** with async I/O and multi-threaded crawling
 - provides simulation of **different device types** (desktop/mobile/tablet) thanks to predefined User-Agents
 - will crawl **all files**, styles, scripts, fonts, images, documents, etc. on your website
@@ -276,12 +276,12 @@ Don't hesitate and try it. You will love it as we do! ❤️
 
 ### 📦 Pre-built binaries
 
-Download pre-built binaries from [🐙 GitHub releases](https://github.com/janreges/siteone-crawler/releases) for all major platforms (🐧 Linux, 🪟 Windows, 🍎 macOS, x64 & arm64).
+Download pre-built binaries from [🐙 GitHub releases](https://github.com/janreges/siteone-crawler/releases) for 🐧 Linux and 🪟 Windows (x64 & arm64). Current releases have no 🍎 macOS binaries: [build from source](#-build-from-source) there.
 
 The binary is self-contained — no runtime dependencies required.
 
 ```bash
-# Linux / macOS — download, extract, run
+# Linux — download, extract, run
 ./siteone-crawler --url=https://my.domain.tld
 ```
 
@@ -296,9 +296,7 @@ For Linux, two binary variants are provided:
 
 The **glibc** variant is recommended for current distributions — it offers the best performance. If you are running an older distribution (e.g. Ubuntu 22.04, Debian 12) and encounter a `GLIBC_2.xx not found` error, use the **musl** variant instead. The musl binary is fully statically linked and runs on any Linux system regardless of the installed glibc version. The performance difference is mainly noticeable during CPU-intensive operations like offline and markdown exports.
 
-**Note for macOS users**: In case that Mac refuses to start the crawler from your Download folder, move the entire folder with the Crawler **via the terminal** to another location, for example to the homefolder `~`.
-
-### 🍺 Homebrew (macOS / Linux)
+### 🍺 Homebrew (Linux)
 
 ```bash
 brew install janreges/tap/siteone-crawler
@@ -597,7 +595,7 @@ For a clearer list, I recommend going to the documentation: 🌐 https://crawler
 | `--http-cache-ttl=<val>` | TTL for HTTP cache entries (e.g. `1h`, `7d`, `30m`). Use `0` for infinite. Default is `24h`. |
 | `--no-cache` | Disable HTTP cache completely. Shortcut for `--http-cache-dir='off'`. |
 | `--max-queue-length=<num>` | Maximum length of the waiting URL queue. Default is `9000`. |
-| `--max-visited-urls=<num>` | Maximum number of visited URLs. Default is `10000`. |
+| `--max-visited-urls=<num>` | Maximum number of visited URLs. Default is `10000`.<br>An accessibility audit of a `--url-list` follows up to 5 redirects of each listed URL beyond this limit. |
 | `--max-skipped-urls=<num>` | Maximum number of skipped URLs. Default is `10000`. |
 | `--max-url-length=<num>` | Maximum supported URL length in chars. Default is `2083`. |
 | `--max-non200-responses-per-basename=<num>` | Protection against looping with dynamic non-200 URLs. Default is `5`. |

@@ -298,3 +298,61 @@ fn every_example_of_the_guide_is_right_about_its_rule() {
         wrong.join("\n")
     );
 }
+
+/// A check of some addresses again, as the app does it: the limit is the number of addresses.
+#[test]
+#[ignore = "needs a browser"]
+fn listed_addresses_are_checked_where_they_redirect_to() {
+    let mut pdf = lopdf::Document::with_version("1.7");
+    let pages = pdf.new_object_id();
+    let first = pdf.add_object(lopdf::dictionary! { "Type" => "Page", "Parent" => pages });
+    let kids = lopdf::dictionary! { "Type" => "Pages", "Kids" => vec![first.into()], "Count" => 1 };
+    pdf.objects.insert(pages, kids.into());
+    let catalog = pdf.add_object(lopdf::dictionary! { "Type" => "Catalog", "Pages" => pages });
+    pdf.trailer.set("Root", catalog);
+    let mut bytes = Vec::new();
+    pdf.save_to(&mut bytes).unwrap();
+
+    let moved = |path: &'static str, to: &str| common::Route {
+        path,
+        headers: vec![("Status", "301 Moved".to_string()), ("Location", to.to_string())],
+        body: Vec::new(),
+    };
+    let found = |path: &'static str, kind: &str, body: Vec<u8>| common::Route {
+        path,
+        headers: vec![("Content-Type", kind.to_string())],
+        body,
+    };
+    let server = common::RecordingServer::start(vec![
+        moved("/moved", "/page.html"),
+        moved("/moved.pdf", "/new.pdf"),
+        found("/page.html", "text/html", page("<p>Text</p>").into_bytes()),
+        found("/new.pdf", "application/pdf", bytes),
+    ]);
+    let out = tempfile::tempdir().unwrap();
+    let list = out.path().join("urls.txt");
+    let url = |path: &str| format!("{}{path}", server.url());
+    std::fs::write(&list, [url("moved"), url("moved.pdf")].join("\n")).unwrap();
+    let output = Command::new(common::binary_path())
+        .args([common::NO_CONFIG_FILE, "--accessibility-audit", "--http-cache-dir="])
+        .args(["--output-html-report=", "--output-json-file=", "--output-text-file="])
+        .args(["--max-visited-urls=2", "--ignore-robots-txt"])
+        .arg(format!("--url-list={}", list.display()))
+        .arg(format!("--accessibility-report-dir={}", out.path().display()))
+        .output()
+        .unwrap();
+    let files = std::fs::read_dir(out.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path());
+    let json = files
+        .into_iter()
+        .find(|path| path.extension().is_some_and(|e| e == "json"));
+    let json = json.unwrap_or_else(|| panic!("no report: {}", String::from_utf8_lossy(&output.stdout)));
+    let report: Value = serde_json::from_str(&std::fs::read_to_string(json).unwrap()).unwrap();
+    assert_eq!(report["pages"].as_array().unwrap().len(), 1, "{}", report["pages"]);
+    assert_eq!(report["pages"][0]["url"], url("page.html"));
+    assert_eq!(report["pages"][0]["error"], Value::Null);
+    assert_eq!(report["pages"][0]["redirectedFrom"][0], url("moved"));
+    assert_eq!(report["documents"][0]["redirectedFrom"][0], url("moved.pdf"));
+    assert_eq!(report["coverage"]["askedChecked"], 2);
+}

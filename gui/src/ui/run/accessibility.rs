@@ -308,7 +308,10 @@ fn recheck_result(doc: &AccessibilityDoc, recheck: &Rechecked) -> (Tone, String)
         let text = "Nothing could be checked: the addresses did not answer as before.".to_string();
         return (Tone::Warning, text);
     }
-    let missing = recheck.requested.saturating_sub(checked);
+    // Several addresses may redirect to one page.
+    let missing = recheck
+        .requested
+        .saturating_sub(doc.coverage.asked_checked.unwrap_or(checked));
     let mut text = Vec::new();
     let mut tone = Tone::Warning;
     let Some(changes) = &doc.comparison else {
@@ -817,6 +820,75 @@ mod tests {
             issue: asked.map(str::to_string),
         };
         recheck_result(&doc, &recheck)
+    }
+
+    #[test]
+    fn a_recheck_is_not_green_without_the_frames_and_is_behind_a_redirect() {
+        use siteone_crawler::accessibility::compare::Previous;
+        use siteone_crawler::accessibility::doc::{AccessibilityDoc as Report, Input};
+        use siteone_crawler::accessibility::page_audit::{Outcome, PageAudit, PageComponent, PageFinding};
+        use siteone_crawler::accessibility::selection::Selection;
+
+        let url = |path: &str| format!("https://example.com/{path}");
+        let report = |pages: Vec<(String, PageAudit)>, previous: Option<Previous>| {
+            serde_json::to_string(&Report::build(Input {
+                site: url(""),
+                host: "example.com".to_string(),
+                generated_at: "2026-12-30 10:00".to_string(),
+                crawler_version: "1".to_string(),
+                selection: Selection::default(),
+                pages,
+                documents: Vec::new(),
+                notes: Vec::new(),
+                partial: previous.is_some(),
+                previous,
+            }))
+            .expect("report")
+        };
+        let broken = || PageAudit {
+            findings: vec![PageFinding {
+                rule: "image-alt".to_string(),
+                outcome: Outcome::Violation,
+                impact: None,
+                elements: 1,
+                omitted: 0,
+                components: vec![PageComponent {
+                    path: "iframe >>> img".to_string(),
+                    region: "frame".to_string(),
+                    count: 1,
+                    ..Default::default()
+                }],
+            }],
+            ..Default::default()
+        };
+        let file = tempfile::NamedTempFile::new().expect("file");
+        std::fs::write(
+            file.path(),
+            report(vec![(url("a"), broken()), (url("b"), broken())], None),
+        )
+        .expect("written");
+        let recheck = |pages: Vec<(String, PageAudit)>| {
+            let previous = Previous::read(file.path()).expect("earlier report");
+            let doc = serde_json::from_str(&report(pages, Some(previous))).expect("read");
+            let asked = Rechecked {
+                requested: 2,
+                issue: Some("image-alt".to_string()),
+            };
+            recheck_result(&doc, &asked)
+        };
+        let audit = |frames_skipped: usize, asked: &[&str]| PageAudit {
+            frames_skipped,
+            asked_as: asked.iter().map(|path| url(path)).collect(),
+            ..Default::default()
+        };
+        let (tone, text) = recheck(vec![(url("a"), audit(0, &["a"])), (url("b"), audit(1, &["b"]))]);
+        assert_eq!(tone, Tone::Warning, "{text}");
+        assert!(text.contains("1 more of the affected"), "{text}");
+        let (tone, text) = recheck(vec![(url("a"), audit(0, &["a"])), (url("b"), audit(0, &["b"]))]);
+        assert_eq!(tone, Tone::Success, "{text}");
+        // Both addresses lead to one page.
+        let (tone, text) = recheck(vec![(url("new"), audit(0, &["a", "b"]))]);
+        assert_eq!(tone, Tone::Success, "{text}");
     }
 
     #[test]

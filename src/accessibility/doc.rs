@@ -113,6 +113,8 @@ pub struct Coverage {
     pub frames_skipped: usize,
     /// Embedded frames beyond the number that is checked of one page.
     pub frames_over_limit: usize,
+    /// Addresses the user asked for whose page or document was checked, also behind a redirect.
+    pub asked_checked: usize,
     /// Pages by rule of the interaction checks that ran to its end.
     #[serde(skip)]
     pub interaction: HashMap<String, usize>,
@@ -243,6 +245,11 @@ pub struct Page {
     /// Why the page could not be checked.
     pub error: Option<String>,
     pub interaction: bool,
+    /// Embedded frames that were not checked, for any reason.
+    pub frames_unchecked: usize,
+    /// Addresses the user asked for that redirect to this page.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub redirected_from: Vec<String>,
     pub problems: usize,
     pub reviews: usize,
     pub recommendations: usize,
@@ -260,6 +267,9 @@ pub struct DocumentEntry {
     pub pages: usize,
     pub tagged: bool,
     pub checked: bool,
+    /// Addresses the user asked for that redirect to this document.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub redirected_from: Vec<String>,
     /// A page with a link to the document.
     pub found_on: Option<String>,
     pub findings: Vec<DocumentFinding>,
@@ -316,6 +326,8 @@ pub struct RegulationStatus {
 pub struct DocumentInput {
     pub url: String,
     pub found_on: Option<String>,
+    /// The addresses the user asked for that led to this document, see [`PageAudit::asked_as`].
+    pub asked_as: Vec<String>,
     pub audit: PdfAudit,
 }
 
@@ -382,6 +394,10 @@ impl AccessibilityDoc {
                 *coverage.interaction.entry(rule.clone()).or_default() += 1;
             }
             let interaction = audit.interacted();
+            if audit.error.is_none() {
+                coverage.asked_checked += audit.asked_as.len();
+            }
+            let redirected_from = redirected(audit.asked_as, &url);
             passed.extend(audit.passed);
             let mut elements = 0;
             for finding in audit.findings {
@@ -392,6 +408,8 @@ impl AccessibilityDoc {
                 title: audit.title,
                 error: audit.error,
                 interaction,
+                frames_unchecked: audit.frames_skipped + audit.frames_over_limit,
+                redirected_from,
                 problems: 0,
                 reviews: 0,
                 recommendations: 0,
@@ -425,8 +443,12 @@ impl AccessibilityDoc {
                 draft.documents.push(index);
                 findings.push((finding.rule.to_string(), kind, finding.detail.clone()));
             }
+            if audit.checked() {
+                coverage.asked_checked += document.asked_as.len();
+            }
             let entry = DocumentEntry {
                 checked: audit.checked(),
+                redirected_from: redirected(document.asked_as, &document.url),
                 url: document.url,
                 title: audit.title,
                 pages: audit.pages,
@@ -437,13 +459,21 @@ impl AccessibilityDoc {
             entries.push((entry, findings));
         }
 
+        if input.partial {
+            let pages = pages.iter().filter(|page| page.error.is_none());
+            let pages = pages.map(|page| (&page.url, &page.redirected_from));
+            let documents = entries.iter().map(|(entry, _)| entry).filter(|entry| entry.checked);
+            let documents = documents.map(|entry| (&entry.url, &entry.redirected_from));
+            coverage.notes.extend(note_of_redirects(pages.chain(documents)));
+        }
+
         let totals = coverage.totals();
         let mut issues: Vec<Issue> = drafts
             .into_iter()
             .map(|((rule, kind), draft)| finish_issue(rule, kind, draft, standard, &totals))
             .collect();
         let comparison =
-            previous.map(|p| Comparison::new(p, &selection, &mut issues, &pages, &entries_checked(&entries)));
+            previous.map(|p| Comparison::new(p, &selection, &mut issues, &pages, &document_entries(&entries)));
         issues.sort_by(|a, b| {
             a.kind
                 .cmp(&b.kind)
@@ -914,8 +944,27 @@ impl CriterionRef {
     }
 }
 
-fn entries_checked<T>(entries: &[(DocumentEntry, T)]) -> Vec<(String, bool)> {
-    entries.iter().map(|(e, _)| (e.url.clone(), e.checked)).collect()
+fn document_entries<T>(entries: &[(DocumentEntry, T)]) -> Vec<&DocumentEntry> {
+    entries.iter().map(|(entry, _)| entry).collect()
+}
+
+/// The addresses that lead to `url`, without itself.
+fn redirected(asked_as: Vec<String>, url: &str) -> Vec<String> {
+    asked_as.into_iter().filter(|asked| asked != url).collect()
+}
+
+/// Which addresses of a list were checked at another one.
+fn note_of_redirects<'a>(checked: impl Iterator<Item = (&'a String, &'a Vec<String>)>) -> Option<String> {
+    const NAMED: usize = 3;
+    let all: Vec<String> = checked
+        .flat_map(|(url, from)| from.iter().map(move |from| format!("{from} leads to {url}")))
+        .collect();
+    let named = all.get(..NAMED).unwrap_or(&all).join(", ");
+    let more = match all.len().saturating_sub(NAMED) {
+        0 => String::new(),
+        n => format!(", and {n} more"),
+    };
+    (!all.is_empty()).then(|| format!("Where an address redirects, its target was checked: {named}{more}."))
 }
 
 /// Points of an impact when all pages have the problem, the most all problems of the impact can
@@ -1150,6 +1199,7 @@ pub(crate) mod tests {
         DocumentInput {
             url: format!("https://example.com/{name}"),
             found_on: None,
+            asked_as: Vec::new(),
             audit,
         }
     }

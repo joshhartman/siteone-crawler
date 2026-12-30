@@ -141,6 +141,9 @@ pub struct PageAudit {
     /// Why the page could not be audited.
     pub error: Option<String>,
     pub duration_ms: u64,
+    /// The addresses the user asked for that led to this page: its own, or some that redirect to it.
+    #[serde(skip)]
+    pub asked_as: Vec<String>,
 }
 
 impl PageAudit {

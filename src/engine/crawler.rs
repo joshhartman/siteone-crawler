@@ -42,6 +42,10 @@ const LEFT_OUT: [SkippedReason; 3] = [
 /// reached, a large site has a new left-out URL in almost every link.
 const MAX_LEFT_OUT_LISTED: usize = 10_000;
 
+/// So many redirects of a URL of `--url-list` are followed beyond `--max-visited-urls` in an
+/// accessibility audit: the list says what to check, and the limit is there for the links found on it.
+const MAX_LISTED_REDIRECTS: u8 = 5;
+
 /// Asks the running crawl to wind down, as Ctrl+C would.
 pub fn request_stop() {
     STOP_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -100,6 +104,9 @@ pub struct QueueEntry {
     pub depth: u32,
     /// The reference that queued the URL; none for a start URL.
     pub first: Option<Box<FirstRef>>,
+    /// In an accessibility audit of `--url-list`: how many redirects led here from a start URL (0 for one itself); none for a
+    /// URL that was found in any other way.
+    pub listed_redirects: Option<u8>,
 }
 
 /// Entry for a visited URL in the visited table
@@ -419,6 +426,11 @@ impl Crawler {
         }
 
         ctrl_c_handler.abort();
+
+        // A URL a full queue had no room for may have been found again later: it was not left out.
+        // Only now, because a worker may list a URL while another one queues it.
+        self.skipped
+            .retain(|url_key, entry| !(LEFT_OUT.contains(&entry.reason) && self.visited.contains_key(url_key)));
 
         Ok(())
     }
@@ -864,6 +876,7 @@ impl Crawler {
                 terminated,
                 compiled_include_regex,
                 compiled_ignore_regex,
+                entry.listed_redirects,
                 &mut page_links,
             );
         }
@@ -1429,6 +1442,7 @@ impl Crawler {
                     options,
                     compiled_include_regex,
                     compiled_ignore_regex,
+                    false,
                 );
             if page.collects() {
                 let external = Self::is_external_host(parsed_url_for_queue.host.as_deref(), initial_parsed_url);
@@ -1447,6 +1461,7 @@ impl Crawler {
                     source_attr,
                     page.depth.saturating_add(1),
                     Some(page.first_ref(source_attr, found_url.offset, link_text)),
+                    None,
                     queue,
                     queue_order,
                     visited,
@@ -1518,6 +1533,7 @@ impl Crawler {
             source_attr,
             0,
             None,
+            (self.options.accessibility_audit && !self.options.url_list_urls.is_empty()).then_some(0),
             &self.queue,
             &self.queue_order,
             &self.visited,
@@ -1540,6 +1556,7 @@ impl Crawler {
         source_attr: i32,
         depth: u32,
         first: Option<Box<FirstRef>>,
+        listed_redirects: Option<u8>,
         queue: &DashMap<String, QueueEntry>,
         queue_order: &Mutex<VecDeque<String>>,
         visited: &DashMap<String, VisitedEntry>,
@@ -1551,7 +1568,8 @@ impl Crawler {
         }
 
         // Check max_visited_urls limit
-        if (queue.len() + visited.len()) as i64 >= options.max_visited_urls {
+        let listed_target = listed_redirects.is_some_and(|redirects| redirects > 0);
+        if !listed_target && (queue.len() + visited.len()) as i64 >= options.max_visited_urls {
             return;
         }
 
@@ -1571,6 +1589,7 @@ impl Crawler {
             source_attr,
             depth,
             first,
+            listed_redirects,
         };
 
         // Insert only a URL that is neither queued nor visited, atomically: two workers may both have
@@ -1622,12 +1641,13 @@ impl Crawler {
         options: &CoreOptions,
         compiled_include: &[FilterRegex],
         compiled_ignore: &[FilterRegex],
+        listed_target: bool,
     ) -> bool {
         if !Self::is_url_allowed_by_regexes(url, options, compiled_include, compiled_ignore) {
             return false;
         }
 
-        if (visited.len() + queue.len()) as i64 >= options.max_visited_urls {
+        if !listed_target && (visited.len() + queue.len()) as i64 >= options.max_visited_urls {
             return false;
         }
 
@@ -1748,6 +1768,7 @@ impl Crawler {
         terminated: &Arc<AtomicBool>,
         compiled_include_regex: &[FilterRegex],
         compiled_ignore_regex: &[FilterRegex],
+        listed_redirects: Option<u8>,
         page: &mut PageLinks,
     ) {
         let redirect_url = if redirect_location.starts_with("//") {
@@ -1775,6 +1796,19 @@ impl Crawler {
             );
         }
 
+        // The target of a listed URL is what the list asks for, within the site of the URL or the crawl
+        let target_host = parsed_redirect_url.host.as_deref().unwrap_or_default();
+        let listed_redirects = listed_redirects
+            .filter(|redirects| {
+                *redirects < MAX_LISTED_REDIRECTS
+                    && (Self::hosts_are_www_equivalent(target_host, source_url.host.as_deref().unwrap_or_default())
+                        || Self::is_external_domain_allowed_for_crawling(
+                            target_host,
+                            initial_parsed_url,
+                            &options.allowed_domains_for_crawling,
+                        ))
+            })
+            .map(|redirects| redirects + 1);
         if Self::is_url_suitable_for_queue_static(
             &parsed_redirect_url,
             queue,
@@ -1782,6 +1816,7 @@ impl Crawler {
             options,
             compiled_include_regex,
             compiled_ignore_regex,
+            listed_redirects.is_some(),
         ) {
             // Following a redirect is not a link hop: the target keeps the page's depth.
             Self::add_url_to_queue_static(
@@ -1790,6 +1825,7 @@ impl Crawler {
                 UrlSource::Redirect as i32,
                 page.depth,
                 Some(page.first_ref(UrlSource::Redirect as i32, None, None)),
+                listed_redirects,
                 queue,
                 queue_order,
                 visited,
@@ -3063,6 +3099,7 @@ mod tests {
                 &crawler.options,
                 &crawler.compiled_include_regex,
                 &crawler.compiled_ignore_regex,
+                false,
             )
         };
         assert!(suitable() && suitable(), "both finders see an unknown URL");
@@ -3072,6 +3109,7 @@ mod tests {
                 Some(source),
                 UrlSource::AHref as i32,
                 1,
+                None,
                 None,
                 &crawler.queue,
                 &crawler.queue_order,
@@ -3128,6 +3166,7 @@ mod tests {
                                 &crawler.options,
                                 &crawler.compiled_include_regex,
                                 &crawler.compiled_ignore_regex,
+                                false,
                             ) {
                                 std::thread::yield_now();
                                 Crawler::add_url_to_queue_static(
@@ -3135,6 +3174,7 @@ mod tests {
                                     Some(&source),
                                     UrlSource::AHref as i32,
                                     1,
+                                    None,
                                     None,
                                     &crawler.queue,
                                     &crawler.queue_order,

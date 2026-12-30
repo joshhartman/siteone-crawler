@@ -703,7 +703,7 @@ fixture.
 | What | Where | Notes |
 |---|---|---|
 | Settings | `<config>/settings.json` | crawler path, runs folder, theme, UI scale, window size |
-| Working configuration | `<config>/session.json` | autosaved (debounced) so a restart restores the form, except the URL, which is never written: the app starts with an empty URL field, or with the URL saved in the selected profile; its passwords in the credential store (session scope) |
+| Working configuration | `<config>/session.json` | autosaved (debounced) so a restart restores the form, except the URL, which is never written: the app starts with an empty URL field, or with the URL saved in the selected profile; its passwords in the credential store (session scope). `--http-auth` and `--header` are restored only when the form starts at the origin (or `--url-list` file) they were entered for, of which the file keeps a hash; otherwise the selected profile's are used, or none |
 | Profiles | `<config>/profiles/<slug>.json` | name + `CrawlConfig` |
 | Runs | `<runs>/<run-id>/` | `run.json` (meta + configuration snapshot + summary numbers), `events.ndjson`, `console.log`, outputs |
 | External link check | `<runs>/<run-id>/external-links.json` | per link: outcome, status, failure, final URL, title, time, pages found on; `complete: false` for a stopped check; loaded for past runs |
@@ -1009,14 +1009,17 @@ crawl's outcome, which does not wait for the check.
   Its tab shows "Checked again" and the answer for what was asked, the issue or all problems: fixed,
   fixed in part, still there, and problems that are new; what is gone everywhere is in a group *No
   longer found*. "Fixed" in green only when every affected page and document was checked again and
-  compared and nothing is new; otherwise the line says how many were not. Such a run has no score in
+  compared and nothing is new; otherwise the line says how many were not. What was in an embedded frame
+  counts as checked only when all frames of its page were. An address that redirects now is checked at
+  its target, up to 5 redirects within the site away. Such a run has no score in
   the tab, because a few pages say nothing about the site. *Check all again* there also takes what this
   check left out or could not reach (`comparison.unchecked` in the JSON report), so more than 100 pages
   are checked in several steps.
   A new audit is compared with the newest earlier one that was not stopped and whose configuration
   covers it: not one of another list or of a single page, and not one of the documents only when pages
-  are checked too. One with a limit the new audit does not have (`--max-visited-urls`, `--max-depth`,
-  `--include-regex`, `--ignore-regex`) is used only when there is no other. With
+  are checked too. One for the same standard and rules comes first, because only its score can be
+  compared; then one without a limit the new audit does not have (`--max-visited-urls`, `--max-depth`,
+  `--include-regex`, `--ignore-regex`). With
   `--accessibility-report-dir` set by the user, the crawler finds the report there.
 - **Findings** (finished). The summary items, grouped by severity, with severity toggles and a
   text filter.

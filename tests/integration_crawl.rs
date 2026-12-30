@@ -854,6 +854,143 @@ fn url_list_crawls_listed_urls() {
     assert_eq!(count_200, 2, "Expected 2 successful pages, got {}", count_200);
 }
 
+fn html_route(path: &'static str, body: &str) -> Route {
+    Route {
+        path,
+        headers: vec![("Content-Type", "text/html".to_string())],
+        body: format!("<html><head><title>Page</title></head><body>{body}</body></html>").into_bytes(),
+    }
+}
+
+fn redirect_route(path: &'static str, to: &str) -> Route {
+    Route {
+        path,
+        headers: vec![
+            ("Status", "301 Moved Permanently".to_string()),
+            ("Location", to.to_string()),
+        ],
+        body: Vec::new(),
+    }
+}
+
+/// Crawls the listed paths of a local server and returns the paths it was asked for, sorted.
+fn crawl_list(server: &RecordingServer, listed: &[&str], max_visited: usize, audit: bool) -> Vec<String> {
+    let tmp = TempDir::new("url-list-redirects");
+    let list = tmp.path.join("urls.txt");
+    let urls: Vec<String> = listed.iter().map(|path| format!("{}{path}", server.url())).collect();
+    std::fs::write(&list, urls.join("\n")).unwrap();
+    let (list, limit) = (
+        format!("--url-list={}", list.display()),
+        format!("--max-visited-urls={max_visited}"),
+    );
+    let mut args = vec![
+        &*list,
+        &*limit,
+        "--output=json",
+        "--http-cache-dir=",
+        "--ignore-robots-txt",
+    ];
+    args.push(LOCAL_ANALYZERS);
+    // Of the documents, for which no browser is needed.
+    let reports = format!("--accessibility-report-dir={}", tmp.path.display());
+    if audit {
+        args.extend(["--accessibility-audit", "--accessibility-scope=documents", &reports]);
+    }
+    run_crawler_json(&args);
+    let requests = server.requests();
+    let paths = requests.iter().filter_map(|head| head.split_whitespace().nth(1));
+    let mut paths: Vec<String> = paths.map(str::to_string).collect();
+    paths.sort();
+    paths
+}
+
+#[test]
+fn an_audit_follows_the_redirects_of_listed_urls_beyond_the_url_limit() {
+    let elsewhere = RecordingServer::start(vec![html_route("/", "Another site")]);
+    let outside = format!("http://localhost:{}/", elsewhere.port());
+    let site = || {
+        RecordingServer::start(vec![
+            html_route("/page", "<a href='/unrelated'>A link</a>"),
+            html_route("/unrelated", "Not asked for"),
+            html_route("/canonical", "<a href='/unrelated'>A link</a>"),
+            redirect_route("/moved", "/canonical"),
+            redirect_route("/moved-too", "/moved"),
+            redirect_route("/loop-a", "/loop-b"),
+            redirect_route("/loop-b", "/loop-a"),
+            redirect_route("/outside", &outside),
+            redirect_route("/r0", "/r1"),
+            redirect_route("/r1", "/r2"),
+            redirect_route("/r2", "/r3"),
+            redirect_route("/r3", "/r4"),
+            redirect_route("/r4", "/r5"),
+            redirect_route("/r5", "/r6"),
+            redirect_route("/r6", "/r7"),
+        ])
+    };
+    let audit = |listed: &[&str], limit: usize| crawl_list(&site(), listed, limit, true);
+    assert_eq!(audit(&["moved"], 1), ["/canonical", "/moved"]);
+    assert_eq!(
+        audit(&["page", "moved", "moved-too"], 3),
+        ["/canonical", "/moved", "/moved-too", "/page"]
+    );
+    assert_eq!(audit(&["loop-a"], 1), ["/loop-a", "/loop-b"]);
+    assert_eq!(
+        audit(&["r0"], 1),
+        ["/r0", "/r1", "/r2", "/r3", "/r4", "/r5"],
+        "at most 5 redirects"
+    );
+    assert_eq!(audit(&["outside"], 1), ["/outside"]);
+    assert!(elsewhere.requests().is_empty(), "not a part of the site");
+
+    // Any other crawl keeps the limit: a retry of the app sends one request for each address.
+    assert_eq!(crawl_list(&site(), &["moved"], 1, false), ["/moved"]);
+}
+
+/// The URLs of the skipped table with their reason, and the crawled ones.
+fn skipped_and_visited(json: &serde_json::Value) -> (Vec<String>, Vec<String>) {
+    let urls = |rows: &serde_json::Value| -> Vec<String> {
+        let rows = rows.as_array().cloned().unwrap_or_default();
+        rows.iter()
+            .map(|row| row["url"].as_str().unwrap_or_default().to_string())
+            .collect()
+    };
+    (urls(&json["tables"]["skipped"]["rows"]), urls(&json["results"]))
+}
+
+#[test]
+fn a_url_that_was_crawled_after_all_is_not_listed_as_skipped() {
+    // The queue has room for one URL: the other link is left out at first, and found again later.
+    let args = |url: &str| {
+        run_crawler_json(&[
+            &format!("--url={url}"),
+            "--output=json",
+            "--workers=1",
+            "--max-queue-length=1",
+            "--http-cache-dir=",
+            "--ignore-robots-txt",
+            "--analyzer-filter-regex=/Skipped/",
+        ])
+    };
+    let server = RecordingServer::start(vec![
+        html_route("/", "<a href='/a'>A</a><a href='/b'>B</a>"),
+        html_route("/a", "<a href='/b'>B</a>"),
+        html_route("/b", "<a href='/a'>A</a>"),
+    ]);
+    let (skipped, visited) = skipped_and_visited(&args(&server.url()));
+    assert_eq!(visited.len(), 3, "{visited:?}");
+    assert_eq!(skipped, Vec::<String>::new());
+
+    // Without a second chance it stays listed.
+    let server = RecordingServer::start(vec![
+        html_route("/", "<a href='/a'>A</a><a href='/b'>B</a>"),
+        html_route("/a", "No link"),
+        html_route("/b", "No link"),
+    ]);
+    let (skipped, visited) = skipped_and_visited(&args(&server.url()));
+    assert_eq!((visited.len(), skipped.len()), (2, 1), "{visited:?} {skipped:?}");
+    assert!(!visited.contains(&skipped[0]));
+}
+
 // ---------------------------------------------------------------------------
 // Machine-readable event stream (--events-file)
 //

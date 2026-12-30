@@ -60,6 +60,9 @@ pub struct Coverage {
     pub pages: usize,
     pub pages_checked: usize,
     pub documents_checked: usize,
+    /// Addresses that were asked for and checked, also where they redirect; not in the reports of
+    /// earlier versions.
+    pub asked_checked: Option<usize>,
 }
 
 /// What an issue is worth: a certain failure, something for a person to decide, or good practice.
@@ -521,7 +524,7 @@ pub fn recheck_config(run: &CrawlConfig, schema: &OptionSchema, recheck: &Rechec
     };
     set("--accessibility-scope", scope);
     set("--url-list", &list.display().to_string());
-    // The listed addresses are queued first, so no link is followed.
+    // The listed addresses are queued first, so no link is followed; their redirects do not count.
     set("--max-visited-urls", &count);
     // Whoever turned the interaction checks off does not get them here either.
     const INTERACTION: &str = "--accessibility-interaction-pages";
@@ -836,6 +839,7 @@ mod tests {
             let document = |n: usize| DocumentInput {
                 url: format!("https://example.com/{n}.pdf"),
                 found_on: None,
+                asked_as: Vec::new(),
                 audit: PdfAudit::unreadable("It is damaged."),
             };
             let doc = Report::build(Input {

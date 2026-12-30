@@ -8,9 +8,9 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use siteone_crawler_gui::app::{AUTOSAVE_DELAY, App, AppDeps, CrawlerProbe, NoDialogs};
-use siteone_crawler_gui::model::config::Value;
+use siteone_crawler_gui::model::config::{CrawlConfig, Value};
 use siteone_crawler_gui::model::paths::AppPaths;
-use siteone_crawler_gui::model::profiles::Session;
+use siteone_crawler_gui::model::profiles::{self, Profile, Session};
 use siteone_crawler_gui::model::schema::OptionSchema;
 use siteone_crawler_gui::model::secrets::{MemoryStore, SecretError, SecretStore};
 use siteone_crawler_gui::model::settings::Settings;
@@ -273,4 +273,151 @@ fn the_exit_flush_waits_for_a_running_write_and_nothing_older_runs_after_it() {
         frame(&mut app, &ctx);
     }
     assert_eq!(stored(&app).as_deref(), Some("final-password"));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Request credentials after a restart: only for the site they were entered for
+// ---------------------------------------------------------------------------------------------
+
+const SHOP: &str = "https://shop.example/";
+
+/// Setup with the credentials of site `site`, typed for `url`, with the profile *Shop* (whose own
+/// credentials are those of `shop`) selected or without a profile.
+fn working_on(dir: &std::path::Path, url: &str, profile: bool) -> App {
+    let schema = OptionSchema::load();
+    let mut config = CrawlConfig::new(SHOP);
+    config
+        .set(&schema, "--header", Value::List(vec!["X-Key: shop".to_string()]))
+        .expect("header");
+    let shop = Profile {
+        name: "Shop".to_string(),
+        config: config.clone(),
+    };
+    let slug = profiles::save(&AppPaths::at(dir).profiles_dir(), &shop, &schema).expect("profile");
+    let store = TestStore::default();
+    store.set("shop/--http-auth", "user:shop").expect("set");
+    let mut app = app_with(dir, store);
+    app.session.profile = profile.then_some(slug);
+    app.session.config = config;
+    app.session.config.url = url.to_string();
+    app.session
+        .config
+        .set(&schema, "--header", Value::List(vec!["X-Key: site".to_string()]))
+        .expect("header");
+    app.secrets.set("--http-auth", "user:site");
+    app.secrets.set("--ai-api-key", "ai-key");
+    app
+}
+
+/// Closes the app and starts it again with the same files and credential store.
+fn restart(app: App) -> App {
+    let store = TestStore::default();
+    for account in ["session/--http-auth", "session/--ai-api-key", "shop/--http-auth"] {
+        if let Some(value) = app.secret_store.get(account).expect("get") {
+            store.set(account, &value).expect("set");
+        }
+    }
+    let dir = app.paths.session_file().parent().expect("folder").to_path_buf();
+    assert_eq!(AppPaths::at(&dir).session_file(), app.paths.session_file());
+    drop(app);
+    app_with(&dir, store)
+}
+
+/// The request credentials in the arguments a crawl would be started with.
+fn sent(app: &App) -> Vec<String> {
+    let argv = app.session.config.to_argv(&app.schema, &app.secrets);
+    argv.into_iter()
+        .filter(|arg| arg.starts_with("--http-auth") || arg.starts_with("--header"))
+        .map(|arg| arg.rsplit([':', ' ']).next().unwrap_or_default().to_string())
+        .collect()
+}
+
+#[test]
+fn credentials_of_another_site_are_not_restored_for_the_profiles_site() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut app = working_on(dir.path(), "https://other.example/", true);
+    assert_eq!(sent(&app), ["site", "site"]);
+    app.flush();
+    let mut app = restart(app);
+    assert_eq!(app.session.config.url, SHOP);
+    assert_eq!(sent(&app), ["shop", "shop"]);
+    assert!(!app.session.config.values.is_empty() && app.secrets.get("--ai-api-key") == Some("ai-key"));
+    assert!(has_toast(&app, Tone::Warning, "were not restored"));
+    // Said once: the form is saved with what it shows now.
+    app.flush();
+    let app = restart(app);
+    assert_eq!(sent(&app), ["shop", "shop"]);
+    assert!(!has_toast(&app, Tone::Warning, "were not restored"));
+}
+
+#[test]
+fn credentials_are_restored_for_the_site_they_were_entered_for() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut app = working_on(dir.path(), "https://shop.example/another/page", true);
+    app.flush();
+    let app = restart(app);
+    assert_eq!(app.session.config.url, SHOP);
+    assert_eq!(sent(&app), ["site", "site"]);
+    assert!(!has_toast(&app, Tone::Warning, "were not restored"));
+}
+
+#[test]
+fn without_a_profile_no_credentials_wait_for_the_next_url() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut app = working_on(dir.path(), "https://other.example/", false);
+    app.flush();
+    let mut app = restart(app);
+    app.session.config.url = "https://third.example/".to_string();
+    assert_eq!(sent(&app), Vec::<String>::new());
+    assert_eq!(app.secrets.get("--ai-api-key"), Some("ai-key"), "not for a site");
+    assert!(has_toast(&app, Tone::Warning, "were not restored"));
+
+    // A list names the site itself, and it is restored with the credentials.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut app = working_on(dir.path(), "", false);
+    let list = Value::Text("pages.txt".to_string());
+    app.session.config.values.insert("--url-list".to_string(), list);
+    app.flush();
+    assert_eq!(sent(&restart(app)), ["site", "site"]);
+}
+
+#[test]
+fn a_session_file_without_the_site_of_its_credentials_restores_none() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut app = working_on(dir.path(), SHOP, true);
+    app.flush();
+    let file = app.paths.session_file();
+    let text = std::fs::read_to_string(&file).expect("session");
+    assert!(!text.contains("shop.example"), "the URL is never written");
+    let mut session: serde_json::Value = serde_json::from_str(&text).expect("json");
+    assert!(
+        session
+            .as_object_mut()
+            .expect("object")
+            .remove("credentialsFor")
+            .is_some()
+    );
+    std::fs::write(&file, session.to_string()).expect("written");
+    let app = restart(app);
+    assert_eq!(sent(&app), ["shop", "shop"]);
+}
+
+#[test]
+fn a_half_written_session_restores_no_credentials() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut app = working_on(dir.path(), SHOP, true);
+    app.flush();
+    // The file is written for the new site, the credential store keeps the old password.
+    app.session.config.url = "https://other.example/".to_string();
+    app.secrets.set("--http-auth", "user:other");
+    let failing = TestStore {
+        failures: AtomicUsize::new(usize::MAX),
+        ..TestStore::default()
+    };
+    failing.memory.set(ACCOUNT, "user:site").expect("set");
+    app.secret_store = Arc::new(failing);
+    app.flush();
+    let schema = OptionSchema::load();
+    let (loaded, _) = Session::load(&app.paths, &schema);
+    assert_eq!(loaded.value.credentials_for, None);
 }

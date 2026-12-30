@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::config::CrawlConfig;
+use super::config::{CrawlConfig, Value, complete_url};
 use super::paths::AppPaths;
 use super::schema::OptionSchema;
-use super::secrets::SESSION_SCOPE;
+use super::secrets::{SESSION_SCOPE, stable_hash};
 use super::storage::{self, LoadError, Recovered};
 
 pub const SCHEMA_VERSION: u32 = 1;
@@ -145,6 +145,25 @@ pub struct Session {
     /// The slug of the profile the configuration was loaded from.
     pub profile: Option<String>,
     pub config: CrawlConfig,
+    /// In the file only: the [`destination`] the request credentials were entered for. A restart
+    /// restores them only for the same one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credentials_for: Option<String>,
+}
+
+/// Where a crawl of `config` starts and sends its request credentials: the origin of the URL, or
+/// without one the file of `--url-list`. As a hash, because the session file never holds the URL.
+pub fn destination(config: &CrawlConfig) -> Option<String> {
+    let url = complete_url(&config.url);
+    let start = if !url.is_empty() {
+        let parsed = url::Url::parse(&url).ok().filter(|url| url.has_host())?;
+        parsed.origin().ascii_serialization()
+    } else if let Some(Value::Text(list)) = config.values.get("--url-list") {
+        format!("list {list}")
+    } else {
+        return None;
+    };
+    Some(format!("{:016x}", stable_hash(&start)))
 }
 
 impl Session {
@@ -153,6 +172,9 @@ impl Session {
         let mut loaded: Recovered<Session> = storage::load_or_recover(&paths.session_file(), SCHEMA_VERSION);
         let (mut config, dropped) = loaded.value.config.normalized(schema);
         // A file of an earlier version holds the URL of its session.
+        if loaded.value.credentials_for.is_none() && !config.url.trim().is_empty() {
+            loaded.value.credentials_for = destination(&config);
+        }
         config.url.clear();
         loaded.value.config = config;
         (loaded, dropped)
@@ -164,6 +186,7 @@ impl Session {
         let clean = Session {
             profile: self.profile.clone(),
             config,
+            credentials_for: self.credentials_for.clone(),
         };
         storage::write_json(&paths.session_file(), SCHEMA_VERSION, &clean)
     }
@@ -238,6 +261,7 @@ mod tests {
         let mut session = Session {
             profile: Some("prod".to_string()),
             config: CrawlConfig::new("https://example.com/"),
+            credentials_for: None,
         };
         session.config.ai_enabled = true;
         session.save(&paths, &schema).expect("saved");
@@ -254,6 +278,32 @@ mod tests {
         assert_ne!(earlier, text);
         fs::write(paths.session_file(), earlier).expect("written");
         let (loaded, _) = Session::load(&paths, &schema);
+        // Only what its credentials were for is kept of it.
+        session.credentials_for = destination(&CrawlConfig::new("https://example.com/other"));
+        assert!(session.credentials_for.is_some());
         assert_eq!(loaded.value, session);
+    }
+
+    #[test]
+    fn a_destination_is_an_origin_or_a_list() {
+        let of = |url: &str| destination(&CrawlConfig::new(url));
+        assert_eq!(of("https://example.com/a?b"), of(" example.com "));
+        for other in [
+            "http://example.com/",
+            "https://example.com:8443/",
+            "https://www.example.com/",
+        ] {
+            assert_ne!(of("https://example.com/"), of(other), "{other}");
+        }
+        assert_eq!((of(""), of("https://")), (None, None));
+        let mut list = CrawlConfig::new("");
+        let file = |name: &str| Value::Text(name.to_string());
+        list.values.insert("--url-list".to_string(), file("a.txt"));
+        let a = destination(&list);
+        list.values.insert("--url-list".to_string(), file("b.txt"));
+        assert!(a.is_some() && a != destination(&list));
+        // The URL is where a crawl with both starts.
+        list.url = "https://example.com/".to_string();
+        assert_eq!(destination(&list), of("https://example.com/"));
     }
 }

@@ -5,13 +5,15 @@
 // checked before, and as fixed only when one of its pages was checked again: a page that was not
 // visited says nothing. Neither does a place that only got other class names. The elements of every
 // place are compared page by page, so a repair of some of them, and a problem that spreads, are seen.
+// What was in an embedded frame is compared only on pages whose frames were all checked: the path of a
+// place does not say in which frame it is. An address that redirects now is compared by its target.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::accessibility::doc::{DUPLICATE_TITLE, INTERACTION_RULES, Issue, Kind, Page, SCHEMA, plural};
+use crate::accessibility::doc::{DUPLICATE_TITLE, DocumentEntry, INTERACTION_RULES, Issue, Kind, Page, SCHEMA, plural};
 use crate::accessibility::page_audit::Impact;
 use crate::accessibility::pdf::UNREADABLE;
 use crate::accessibility::selection::{Scope, Selection};
@@ -30,10 +32,19 @@ pub struct Previous {
     #[serde(default)]
     partial: bool,
     score: Option<f64>,
+    #[serde(default)]
+    coverage: PreviousCoverage,
     issues: Vec<PreviousIssue>,
     pages: Vec<PreviousPage>,
     documents: Vec<PreviousDocument>,
     comparison: Option<PreviousComparison>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct PreviousCoverage {
+    frames_skipped: usize,
+    frames_over_limit: usize,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -76,10 +87,13 @@ struct PreviousColors {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct PreviousPage {
     url: String,
     error: Option<String>,
     interaction: bool,
+    /// Not in the reports of earlier versions, which have the sum of all pages only.
+    frames_unchecked: Option<usize>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -110,6 +124,8 @@ pub struct Comparison {
     pub unchecked: Vec<Unchecked>,
     /// Whether a page had too many places for its list, so some changes may be missing.
     pub incomplete: bool,
+    /// Whether something was in a frame of a page that was checked again without all its frames.
+    pub frames_unchecked: bool,
 }
 
 /// A place, or a document, where an issue was not found any more, at least on some elements.
@@ -144,7 +160,14 @@ pub struct Unchecked {
     /// Their addresses, at most `UNCHECKED_LISTED` of each.
     pub pages: BTreeSet<String>,
     pub documents: BTreeSet<String>,
+    /// Those of the pages that had it in an embedded frame: they count as checked again only when all
+    /// their frames were.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub frames: BTreeSet<String>,
 }
+
+/// The region of the places in embedded frames.
+const FRAME: &str = "frame";
 
 const UNCHECKED_LISTED: usize = 1000;
 
@@ -181,7 +204,8 @@ impl Previous {
     }
 
     /// The newest report in a directory that covers what a scan checked, or else a part of it: the
-    /// repair of a few pages, or a scan of the documents, says nothing about the rest of the site.
+    /// repair of a few pages, or a scan of the documents, says nothing about the rest of the site. One
+    /// for the same standard and rules comes first, because only its score can be compared.
     /// `checked` are the addresses of the pages, or of the documents when no pages were asked for.
     pub fn find(
         directory: &Path,
@@ -199,18 +223,28 @@ impl Previous {
                 && (earlier.selection.checks.is_empty() || earlier.selection.checks == selection.checks)
         });
         let mut best = None;
-        let mut most = 0;
+        let mut best_rank = (false, 0);
         for earlier in covering.take(MAX_REPORTS) {
             let both = earlier.checked(selection.scope).intersection(checked).count();
-            if are_most(both, checked.len()) {
+            let same = !earlier.ran_other_checks(selection);
+            // Beyond most of the pages, the newer one is better.
+            let most = are_most(both, checked.len());
+            if most && same {
                 return Some(earlier);
             }
-            if both > most {
-                most = both;
+            let rank = (same, if most { checked.len() } else { both });
+            if both > 0 && rank > best_rank {
+                best_rank = rank;
                 best = Some(earlier);
             }
         }
         best
+    }
+
+    /// Whether it was made for another standard, or with other rules.
+    fn ran_other_checks(&self, selection: &Selection) -> bool {
+        let earlier = self.selection();
+        earlier.standard != selection.standard || is_other_choice(&earlier, selection)
     }
 
     /// The addresses of the checked pages, or documents.
@@ -259,23 +293,31 @@ impl Comparison {
         selection: &Selection,
         issues: &mut [Issue],
         pages: &[Page],
-        documents: &[(String, bool)],
+        documents: &[&DocumentEntry],
     ) -> Self {
-        let before = PageSet::new(
-            previous
-                .pages
-                .iter()
-                .map(|p| (p.url.as_str(), p.error.is_none(), p.interaction)),
-        );
-        let now = PageSet::new(pages.iter().map(|p| (p.url.as_str(), p.error.is_none(), p.interaction)));
+        let mut before = PageSet::default();
+        let some_frames = previous.coverage.frames_skipped + previous.coverage.frames_over_limit > 0;
+        for page in &previous.pages {
+            let frames_unchecked = page.frames_unchecked.map_or(some_frames, |frames| frames > 0);
+            before.add(&page.url, page.error.is_none(), page.interaction, frames_unchecked);
+        }
+        let mut now = PageSet::default();
+        for page in pages {
+            for url in std::iter::once(&page.url).chain(&page.redirected_from) {
+                now.add(url, page.error.is_none(), page.interaction, page.frames_unchecked > 0);
+            }
+        }
         let documents_before = previous.checked(Scope::Documents);
-        let checked_documents = documents.iter().filter(|(_, checked)| *checked);
-        let documents_now: HashSet<&str> = checked_documents.map(|(url, _)| url.as_str()).collect();
+        let checked_documents = || documents.iter().filter(|document| document.checked);
+        let documents_now: HashSet<&str> = checked_documents().flat_map(|d| addresses(d)).collect();
         let previous_selection = previous.selection();
         let difference = if selection.scope.pages() {
-            difference(&previous, selection, &before.checked, &now.checked, "page")
+            let checked = pages.iter().filter(|page| page.error.is_none());
+            let checked = checked.map(|page| page.url.as_str()).collect();
+            difference(&previous, selection, &before.checked, &checked, "page")
         } else {
-            difference(&previous, selection, &documents_before, &documents_now, "document")
+            let checked = checked_documents().map(|document| document.url.as_str()).collect();
+            difference(&previous, selection, &documents_before, &checked, "document")
         };
         let mut comparison = Comparison {
             previous_date: previous.generated_at.clone(),
@@ -297,7 +339,11 @@ impl Comparison {
         let cut_now: HashSet<Key> = issues
             .iter()
             .flat_map(|issue| issue.incomplete_pages.iter().map(move |page| (issue, *page)))
-            .map(|(issue, page)| (issue.rule.as_str(), issue.kind, pages[page].url.as_str()))
+            .flat_map(|(issue, page)| {
+                let page = &pages[page];
+                let urls = std::iter::once(&page.url).chain(&page.redirected_from);
+                urls.map(move |url| (issue.rule.as_str(), issue.kind, url.as_str()))
+            })
             .collect();
         comparison.incomplete = !cut_before.is_empty() || !cut_now.is_empty();
         let mut old = Spots::default();
@@ -307,7 +353,8 @@ impl Comparison {
                 let urls = place.pages.iter().enumerate();
                 let urls = urls.filter_map(|(n, p)| Some((previous.pages.get(*p)?.url.as_str(), elements(n))));
                 let urls = urls.filter(|(url, _)| both(url, &issue.rule)).map(|(url, elements)| {
-                    let decided = !cut_now.contains(&(issue.rule.as_str(), issue.kind, url));
+                    let decided = !cut_now.contains(&(issue.rule.as_str(), issue.kind, url))
+                        && now.looked_into(url, &place.region);
                     (url, elements, decided)
                 });
                 old.add(
@@ -324,12 +371,20 @@ impl Comparison {
             for place in issue.all_places() {
                 let colors = place.contrast.as_ref();
                 let colors = colors.map(|c| (c.text.as_str(), c.background.as_str()));
-                let urls = place.pages.iter().map(|p| pages[*p].url.as_str());
-                let urls = urls.zip(place.page_elements.iter().copied());
-                let urls = urls.filter(|(url, _)| both(url, &issue.rule)).map(|(url, elements)| {
-                    let decided = !cut_before.contains(&(issue.rule.as_str(), issue.kind, url));
+                let on = place.pages.iter().zip(place.page_elements.iter().copied());
+                let urls = on.clone().map(|(p, elements)| {
+                    let url = pages[*p].url.as_str();
+                    let decided = !cut_before.contains(&(issue.rule.as_str(), issue.kind, url))
+                        && before.looked_into(url, &place.region);
                     (url, elements, decided)
                 });
+                // What was at an address that redirects now is still there if its target has it, but
+                // nothing is new because of that.
+                let moved = on.flat_map(|(p, elements)| {
+                    let from = pages[*p].redirected_from.iter();
+                    from.map(move |url| (url.as_str(), elements, false))
+                });
+                let urls = urls.chain(moved).filter(|(url, _, _)| both(url, &issue.rule));
                 new.add((&issue.rule, issue.kind), &place.path, &place.region, colors, urls);
             }
         }
@@ -370,7 +425,7 @@ impl Comparison {
                     documents_before.contains(url) && !failing_before.contains(&(issue.rule.as_str(), issue.kind, url))
                 };
                 let failing = issue.documents.iter().copied();
-                issue.new_documents = failing.filter(|d| is_new(&documents[*d].0)).collect();
+                issue.new_documents = failing.filter(|d| is_new(&documents[*d].url)).collect();
                 added += issue.new_documents.len();
             }
             issue.new_places = added + spread;
@@ -384,7 +439,9 @@ impl Comparison {
         let failing: HashSet<Key> = issues
             .iter()
             .flat_map(|issue| issue.documents.iter().map(move |document| (issue, *document)))
-            .map(|(issue, document)| (issue.rule.as_str(), issue.kind, documents[document].0.as_str()))
+            .flat_map(|(issue, document)| {
+                addresses(documents[document]).map(move |url| (issue.rule.as_str(), issue.kind, url))
+            })
             .collect();
         let mut old = old.into_iter();
         for issue in &previous.issues {
@@ -408,10 +465,18 @@ impl Comparison {
                 count: 0,
                 pages: BTreeSet::new(),
                 documents: BTreeSet::new(),
+                frames: BTreeSet::new(),
             };
             for (place, result) in issue.all_places().zip(&mut old) {
                 let urls = place.pages.iter().filter_map(|p| previous.pages.get(*p));
-                unchecked.pages.extend(urls.map(|page| page.url.clone()));
+                for url in urls.map(|page| page.url.as_str()) {
+                    unchecked.pages.insert(url.to_string());
+                    if place.region == FRAME
+                        && (!now.checked(url, &issue.rule) || result.unsure.iter().any(|unsure| unsure == url))
+                    {
+                        unchecked.frames.insert(url.to_string());
+                    }
+                }
                 let decided = issue.rule != DUPLICATE_TITLE || result.pages == place.pages.len();
                 if result.left > 0 && compared && decided {
                     comparison.fixed.push(Fixed {
@@ -449,6 +514,7 @@ impl Comparison {
                 Some(unchecked) => {
                     unchecked.pages.extend(earlier.pages);
                     unchecked.documents.extend(earlier.documents);
+                    unchecked.frames.extend(earlier.frames);
                     unchecked.count += unlisted;
                 }
                 None => comparison.unchecked.push(Unchecked {
@@ -458,7 +524,10 @@ impl Comparison {
             }
         }
         for unchecked in &mut comparison.unchecked {
-            unchecked.pages.retain(|url| !now.checked(url, &unchecked.rule));
+            let in_frames = |url: &String| unchecked.frames.contains(url) && !now.looked_into(url, FRAME);
+            unchecked
+                .pages
+                .retain(|url| !now.checked(url, &unchecked.rule) || in_frames(url));
             unchecked.documents.retain(|url| !documents_now.contains(url.as_str()));
             unchecked.count += unchecked.pages.len() + unchecked.documents.len();
             for list in [&mut unchecked.pages, &mut unchecked.documents] {
@@ -466,6 +535,7 @@ impl Comparison {
                     list.pop_last();
                 }
             }
+            unchecked.frames.retain(|url| unchecked.pages.contains(url));
         }
         comparison
             .unchecked
@@ -474,6 +544,8 @@ impl Comparison {
             let pages = std::cmp::Reverse(f.pages);
             (f.kind, f.impact, !f.everywhere(), pages)
         });
+        let frames = comparison.unchecked.iter().flat_map(|unchecked| &unchecked.frames);
+        comparison.frames_unchecked = frames.into_iter().any(|url| now.checked.contains(url.as_str()));
         comparison.text = comparison.sentence();
         comparison
     }
@@ -503,6 +575,11 @@ impl Comparison {
         if self.incomplete {
             text.push_str(" Some pages have too many places to list all, so changes may be missing here.");
         }
+        if self.frames_unchecked {
+            text.push_str(
+                " Some embedded frames could not be checked this time, so what was in them does not count as fixed.",
+            );
+        }
         text
     }
 }
@@ -511,6 +588,10 @@ impl Comparison {
 /// says little about the whole.
 fn are_most(some: usize, all: usize) -> bool {
     some > 0 && some * 5 >= all * 4
+}
+
+fn is_other_choice(a: &Selection, b: &Selection) -> bool {
+    (a.scope, &a.checks, &a.ignore) != (b.scope, &b.checks, &b.ignore)
 }
 
 /// Why the scores of two reports cannot be compared, as a sentence.
@@ -525,7 +606,7 @@ fn difference(
     if earlier.standard != selection.standard {
         return Some(format!("That report was made for {}.", previous.standard));
     }
-    if (earlier.scope, &earlier.checks, &earlier.ignore) != (selection.scope, &selection.checks, &selection.ignore) {
+    if is_other_choice(&earlier, selection) {
         return Some("That scan ran other checks.".to_string());
     }
     let both = before.intersection(now).count();
@@ -554,7 +635,7 @@ struct Spot<'a> {
 }
 
 /// What the other report has of a place.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 struct Found {
     /// Its pages that can be compared, and the elements on them.
     pages: usize,
@@ -563,6 +644,8 @@ struct Found {
     left: usize,
     /// Whether the other report has the place at all.
     known: bool,
+    /// Pages where the other report does not have all its elements, which may not mean anything.
+    unsure: Vec<String>,
 }
 
 /// The places of a report, and by rule and page those that are on it: the index of the place, its
@@ -632,8 +715,13 @@ fn match_places<'a>(old: &mut Spots<'a>, new: &mut Spots<'a>) {
             }
         }
         for (spots, elements) in [(&mut old.spots, gone), (&mut new.spots, came)] {
-            for (index, left, _) in elements.into_iter().filter(|(_, _, decided)| *decided) {
-                spots[index].result.left += left;
+            for (index, left, decided) in elements.into_iter().filter(|(_, left, _)| *left > 0) {
+                let result = &mut spots[index].result;
+                if decided {
+                    result.left += left;
+                } else {
+                    result.unsure.push(key.2.to_string());
+                }
             }
         }
     }
@@ -645,27 +733,37 @@ fn tags(path: &str) -> String {
     tags.collect::<Vec<_>>().join(" > ")
 }
 
-/// The checked pages of a report, and those among them with interaction checks.
+/// The address of a document, and those that redirect to it.
+fn addresses(document: &DocumentEntry) -> impl Iterator<Item = &str> {
+    let from = document.redirected_from.iter();
+    std::iter::once(&document.url).chain(from).map(String::as_str)
+}
+
+/// The checked pages of a report, those among them with interaction checks, and those with frames that
+/// were not checked.
+#[derive(Default)]
 struct PageSet<'a> {
     checked: HashSet<&'a str>,
     interaction: HashSet<&'a str>,
+    frames_unchecked: HashSet<&'a str>,
 }
 
 impl<'a> PageSet<'a> {
-    fn new(pages: impl Iterator<Item = (&'a str, bool, bool)>) -> Self {
-        let mut set = PageSet {
-            checked: HashSet::new(),
-            interaction: HashSet::new(),
-        };
-        for (url, checked, interaction) in pages {
-            if checked {
-                set.checked.insert(url);
-            }
-            if interaction {
-                set.interaction.insert(url);
+    fn add(&mut self, url: &'a str, checked: bool, interaction: bool, frames_unchecked: bool) {
+        for (set, is_in) in [
+            (&mut self.checked, checked),
+            (&mut self.interaction, interaction),
+            (&mut self.frames_unchecked, frames_unchecked),
+        ] {
+            if is_in {
+                set.insert(url);
             }
         }
-        set
+    }
+
+    /// Whether a place in this region of a checked page would have been seen.
+    fn looked_into(&self, url: &str, region: &str) -> bool {
+        region != FRAME || !self.frames_unchecked.contains(url)
     }
 
     fn checked(&self, url: &str, rule: &str) -> bool {
@@ -749,6 +847,152 @@ mod tests {
             input(vec![image("a > img"), image("b > img")]),
             input(vec![image("a > img"), failed]),
         );
+        assert_eq!(fixed(&doc), []);
+    }
+
+    /// A page with an image without a text in an embedded frame, or without one, of which `unchecked`
+    /// frames were not checked.
+    fn framed(broken: bool, unchecked: usize) -> PageAudit {
+        let mut found = finding("image-alt", Impact::Critical, "iframe >>> img");
+        found.components[0].region = FRAME.to_string();
+        PageAudit {
+            frames_skipped: unchecked,
+            ..page("a", broken.then_some(found).into_iter().collect())
+        }
+    }
+
+    /// The pages that were not checked again, over all issues.
+    fn unchecked(doc: &AccessibilityDoc) -> Vec<&str> {
+        let unchecked = &doc.comparison.as_ref().unwrap().unchecked;
+        unchecked.iter().flat_map(|u| &u.pages).map(String::as_str).collect()
+    }
+
+    #[test]
+    fn what_was_in_a_frame_is_fixed_only_when_the_frames_were_checked() {
+        let doc = compared(input(vec![framed(true, 0)]), input(vec![framed(false, 1)]));
+        assert_eq!(fixed(&doc), []);
+        assert_eq!(unchecked(&doc), ["https://example.com/0"]);
+        assert!(doc.comparison.unwrap().text.contains("frames could not be checked"));
+        let over_limit = PageAudit {
+            frames_over_limit: 1,
+            ..framed(false, 0)
+        };
+        assert_eq!(
+            fixed(&compared(input(vec![framed(true, 0)]), input(vec![over_limit]))),
+            []
+        );
+
+        // All frames were checked, also when some were not before.
+        for before in [0, 1] {
+            let doc = compared(input(vec![framed(true, before)]), input(vec![framed(false, 0)]));
+            assert_eq!(fixed(&doc), [("iframe >>> img", 1, 1)]);
+            assert_eq!(unchecked(&doc), Vec::<&str>::new());
+        }
+        // Still there, and what is not in a frame does not depend on them.
+        let doc = compared(input(vec![framed(true, 0)]), input(vec![framed(true, 1)]));
+        assert_eq!((fixed(&doc), unchecked(&doc)), (vec![], vec![]));
+        let doc = compared(input(vec![image("a > img")]), input(vec![framed(false, 1)]));
+        assert_eq!(fixed(&doc), [("a > img", 1, 1)]);
+    }
+
+    #[test]
+    fn a_frame_that_was_not_checked_stays_to_be_checked() {
+        let part = |audit: PageAudit| Input {
+            partial: true,
+            ..input(vec![audit])
+        };
+        let write = |doc: &AccessibilityDoc| {
+            let file = tempfile::NamedTempFile::new().unwrap();
+            std::fs::write(file.path(), serde_json::to_string(doc).unwrap()).unwrap();
+            Previous::read(file.path()).unwrap()
+        };
+        // Twice in a row the frame could not be checked: the second report does not know the issue itself.
+        let mut doc = AccessibilityDoc::build(input(vec![framed(true, 0)]));
+        for _ in 0..2 {
+            doc = AccessibilityDoc::build(Input {
+                previous: Some(write(&doc)),
+                ..part(framed(false, 1))
+            });
+            assert_eq!(unchecked(&doc), ["https://example.com/0"]);
+        }
+        let doc = AccessibilityDoc::build(Input {
+            previous: Some(write(&doc)),
+            ..part(framed(false, 0))
+        });
+        assert_eq!(unchecked(&doc), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn what_is_in_a_frame_is_new_only_when_the_frames_were_checked_before() {
+        let new = |doc: &AccessibilityDoc| doc.comparison.as_ref().unwrap().new_places;
+        let now = || input(vec![framed(true, 0)]);
+        assert_eq!(new(&compared(input(vec![framed(false, 0)]), now())), 1);
+        assert_eq!(new(&compared(input(vec![framed(false, 1)]), now())), 0);
+
+        // A report of an earlier version has only the sum of all pages.
+        for (skipped, expected) in [(0, 1), (1, 0)] {
+            let before = AccessibilityDoc::build(input(vec![framed(false, skipped)]));
+            let mut before = serde_json::to_value(&before).unwrap();
+            let known = before["pages"][0].as_object_mut().unwrap().remove("framesUnchecked");
+            assert_eq!(known, Some(skipped.into()));
+            let file = tempfile::NamedTempFile::new().unwrap();
+            std::fs::write(file.path(), before.to_string()).unwrap();
+            let doc = AccessibilityDoc::build(Input {
+                previous: Some(Previous::read(file.path()).unwrap()),
+                ..now()
+            });
+            assert_eq!(new(&doc), expected, "{skipped} skipped");
+        }
+    }
+
+    #[test]
+    fn an_address_that_redirects_now_is_compared_by_its_target() {
+        let moved = |audit: PageAudit, asked: &[&str]| Input {
+            pages: vec![(
+                "https://example.com/new".to_string(),
+                PageAudit {
+                    asked_as: asked.iter().map(|url| url.to_string()).collect(),
+                    ..audit
+                },
+            )],
+            partial: true,
+            ..input(Vec::new())
+        };
+        let both = ["https://example.com/0", "https://example.com/1"];
+        let before = || images(&["a > img", "a > img"]);
+        let doc = compared(before(), moved(page("a", Vec::new()), &both));
+        assert_eq!(fixed(&doc), [("a > img", 2, 2)]);
+        assert_eq!(unchecked(&doc), Vec::<&str>::new());
+        assert_eq!(doc.pages[0].redirected_from, both);
+        assert_eq!((doc.coverage.pages_checked, doc.coverage.asked_checked), (1, 2));
+        assert!(
+            doc.coverage
+                .notes
+                .iter()
+                .any(|note| note.contains("/0 leads to https://example.com/new"))
+        );
+
+        // The target still has it, which is not new; a target that failed says nothing.
+        let doc = compared(before(), moved(image("a > img"), &both));
+        assert_eq!(fixed(&doc), []);
+        assert_eq!(doc.comparison.unwrap().new_places, 0);
+        let doc = compared(before(), moved(PageAudit::failed("busy".to_string()), &both));
+        assert_eq!((fixed(&doc), unchecked(&doc)), (vec![], both.to_vec()));
+        assert_eq!(doc.coverage.asked_checked, 0);
+
+        // Documents too.
+        let documents = |url: &str, rules: &[&'static str], asked: &[&str]| Input {
+            documents: vec![DocumentInput {
+                asked_as: asked.iter().map(|url| url.to_string()).collect(),
+                ..document(url, rules)
+            }],
+            ..input(Vec::new())
+        };
+        let old = "https://example.com/old.pdf";
+        let before = || documents("old.pdf", &["pdf-untagged"], &[]);
+        let doc = compared(before(), documents("new.pdf", &[], &[old]));
+        assert_eq!(fixed(&doc), [(old, 1, 1)]);
+        let doc = compared(before(), documents("new.pdf", &["pdf-untagged"], &[old]));
         assert_eq!(fixed(&doc), []);
     }
 
@@ -1070,6 +1314,22 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(find(documents, false), "documents");
+
+        // A newer one for another standard, or without a rule, is used only when there is no other.
+        let mut standard = on("other standard");
+        standard.selection.standard = Standard::parse("wcag20a").unwrap();
+        let wcag20 = standard.selection.clone();
+        write(7, standard);
+        let mut ignoring = on("ignoring");
+        ignoring.selection.ignore = vec!["region".to_string()];
+        write(8, ignoring);
+        assert_eq!(find(Selection::default(), false), "full");
+        assert_eq!(find(wcag20, false), "other standard");
+        let wcag21 = Selection {
+            standard: Standard::parse("wcag21aa").unwrap(),
+            ..Default::default()
+        };
+        assert_eq!(find(wcag21, false), "ignoring", "the newest of those that differ");
 
         // Any number of single pages does not hide the report of the site, and one that covers half
         // of it is not better than one that covers all.

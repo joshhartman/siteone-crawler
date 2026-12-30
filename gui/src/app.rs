@@ -54,7 +54,7 @@ use crate::model::link_check::RunLinks;
 use crate::model::paths::{self, AppPaths, CrawlerLocation, CrawlerSource};
 use crate::model::presets::{self, Preset};
 use crate::model::profiles::{self, Session};
-use crate::model::retry::RetryState;
+use crate::model::retry::{CREDENTIALS, RetryState};
 use crate::model::run_plan::{self, RunPaths, RunPlan};
 use crate::model::run_state::RunState;
 use crate::model::schema::OptionSchema;
@@ -524,6 +524,7 @@ impl App {
             ));
         }
         let mut session = loaded.value;
+        let credentials_for = session.credentials_for.take();
         let (secrets, errors) = SecretValues::load(secret_store.as_ref(), SESSION_SCOPE, schema.secret_options());
         if let Some(error) = errors.first() {
             toasts.warning(format!("Saved passwords could not be read ({error})."));
@@ -591,8 +592,34 @@ impl App {
                 }
             }
         }
+        if credentials_for.is_none() || credentials_for != profiles::destination(&app.session.config) {
+            app.restore_profile_credentials();
+        }
         app.detect_crawler();
         app
+    }
+
+    /// Puts the request credentials of the selected profile (none without one) in place of those of
+    /// the last session, which were for another site than the form starts with.
+    fn restore_profile_credentials(&mut self) {
+        let mut dropped = false;
+        for name in CREDENTIALS {
+            let own = self.baseline.as_ref().and_then(|b| b.config.values.get(*name)).cloned();
+            let values = &mut self.session.config.values;
+            dropped |= values.get(*name).is_some_and(|value| Some(value) != own.as_ref());
+            match own {
+                Some(value) => values.insert(name.to_string(), value),
+                None => values.remove(*name),
+            };
+            let own = self.baseline.as_ref().and_then(|b| b.secrets.get(name));
+            dropped |= self.secrets.get(name).is_some_and(|value| Some(value) != own);
+            self.secrets.set(name, own.unwrap_or_default());
+        }
+        if dropped {
+            self.toasts.warning(
+                "The website password and headers of the last session were not restored, because the URL they were for is not kept.",
+            );
+        }
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1241,21 +1268,33 @@ impl App {
 }
 
 /// Writes the working configuration and its secrets (session scope). Both parts are written even
-/// when one fails; a failure fails the whole value, which is then written again whole.
+/// when one fails; a failure fails the whole value, which is then written again whole. The file says
+/// what the credentials are for only once both parts are stored, so that a restart after half a write
+/// does not take old ones for those of the new site.
 fn store_session(
     paths: &AppPaths,
     schema: &OptionSchema,
     store: &dyn SecretStore,
     (session, secrets): &(Session, SecretValues),
 ) -> Result<(), String> {
-    let file = session
-        .save(paths, schema)
-        .map_err(|error| format!("The working configuration could not be saved: {error}."));
+    let mut session = Session {
+        credentials_for: None,
+        ..session.clone()
+    };
+    let save = |session: &Session| {
+        session
+            .save(paths, schema)
+            .map_err(|error| format!("The working configuration could not be saved: {error}."))
+    };
+    let file = save(&session);
     let stored = secrets
         .save(store, SESSION_SCOPE, schema.secret_options())
         .map_err(|error| format!("Passwords could not be saved: {error}."));
     match (file, stored) {
-        (Ok(()), Ok(())) => Ok(()),
+        (Ok(()), Ok(())) => {
+            session.credentials_for = profiles::destination(&session.config);
+            save(&session)
+        }
         (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
         (Err(file), Err(stored)) => Err(format!("{file} {stored}")),
     }

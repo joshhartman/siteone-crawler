@@ -771,6 +771,7 @@ fn a_restart_with_a_profile_starts_with_the_url_of_the_profile() {
     let last = Session {
         profile: Some(slug),
         config: CrawlConfig::new("https://shop.example/typed"),
+        ..Session::default()
     };
     last.save(&paths, &schema).expect("session saved");
 

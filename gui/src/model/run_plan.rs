@@ -4,10 +4,12 @@
 //! [`build_plan`] is pure: the run directory is created beforehand by
 //! [`super::paths::create_run_dir`], which resolves id collisions on disk.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
 use siteone_crawler::accessibility::compare::Previous;
+use siteone_crawler::accessibility::standard::Standard;
 use siteone_crawler::export::accessibility_exporter::file_host;
 use siteone_crawler::utils::{redact_header_value, redact_url_userinfo};
 
@@ -203,7 +205,18 @@ pub fn earlier_accessibility_report(runs_dir: &Path, config: &CrawlConfig) -> Op
             (!cut_short && covers(&record.config, config)).then_some((report, record.config))
         })
         .collect();
-    // One with the same limits first; with others it may lack some pages, and the report says so.
+    // One for the same standard and rules first, because only its score can be compared. Then one with
+    // the same limits; with others it may lack some pages, and the report says so.
+    let same_checks = |earlier: &CrawlConfig| {
+        standard(earlier) == standard(config)
+            && [
+                "--accessibility-scope",
+                "--accessibility-checks",
+                "--accessibility-ignore",
+            ]
+            .iter()
+            .all(|name| choice(earlier, name) == choice(config, name))
+    };
     let same_limits = |earlier: &CrawlConfig| {
         ["--max-visited-urls", "--max-depth", "--include-regex", "--ignore-regex"]
             .iter()
@@ -214,8 +227,30 @@ pub fn earlier_accessibility_report(runs_dir: &Path, config: &CrawlConfig) -> Op
                     .is_none_or(|value| config.values.get(*name) == Some(value))
             })
     };
-    let best = earlier.iter().find(|(_, config)| same_limits(config));
-    best.or(earlier.first()).map(|(report, _)| report.clone())
+    // Of equal ones the last is taken: the newest.
+    let newest_last = earlier.iter().rev();
+    let best = newest_last.max_by_key(|(_, config)| (same_checks(config), same_limits(config)));
+    best.map(|(report, _)| report.clone())
+}
+
+/// The standard an audit is made for.
+fn standard(config: &CrawlConfig) -> Standard {
+    let Some(Value::Text(value)) = config.values.get("--accessibility-standard") else {
+        return Standard::default();
+    };
+    Standard::parse(value).unwrap_or_default()
+}
+
+/// The values of an option of an audit in any order, without those that mean its default.
+fn choice(config: &CrawlConfig, name: &str) -> BTreeSet<String> {
+    let values = match config.values.get(name) {
+        Some(Value::Text(value)) => std::slice::from_ref(value),
+        Some(Value::List(values)) => values,
+        _ => &[],
+    };
+    let values = values.iter().flat_map(|value| value.split(',')).map(str::trim);
+    let chosen = values.filter(|value| !value.is_empty() && (name != "--accessibility-scope" || *value != "all"));
+    chosen.map(str::to_string).collect()
 }
 
 /// The first web address in the file of `--url-list`.
@@ -235,13 +270,12 @@ fn covers(earlier: &CrawlConfig, audit: &CrawlConfig) -> bool {
         config.values.get(name).filter(|value| **value != Value::Bool(false))
     }
     let same = |name: &str| value(earlier, name) == value(audit, name);
-    let all = |name: &str| value(earlier, name).is_none_or(|value| *value == Value::Text("all".to_string()));
     let whole_site = |name: &str| value(earlier, name).is_none();
     (whole_site("--url-list") || same("--url-list"))
         && (whole_site("--single-page") || (same("--single-page") && earlier.url == audit.url))
         && ["--accessibility-scope", "--accessibility-checks"]
             .iter()
-            .all(|name| all(name) || same(name))
+            .all(|name| choice(earlier, name).is_empty() || choice(earlier, name) == choice(audit, name))
 }
 
 /// The arguments and environment for `--ai-list-models` / `--ai-check` (GUI-SPEC §4.6): the
@@ -408,6 +442,25 @@ mod tests {
         assert_eq!(find(&audit("", &own_list)), None);
         run("20261207-110000-run", "example-com", &own_list);
         assert_eq!(find(&audit("", &own_list)).as_deref(), Some("20261207-110000-run"));
+
+        // One for another standard, or without some rules, is used only when there is nothing better.
+        let older = [("--accessibility-standard", "wcag20a")];
+        let ignoring = [("--accessibility-ignore", "region,heading-order")];
+        run("20261207-120000-example.com", "example-com", &older);
+        run("20261207-130000-example.com", "example-com", &ignoring);
+        assert_eq!(find(&site), full);
+        let found = |options: &[(&str, &str)]| find(&audit("https://example.com/", options));
+        assert_eq!(found(&older).as_deref(), Some("20261207-120000-example.com"));
+        let default = [("--accessibility-standard", "WCAG22AA")];
+        assert_eq!(found(&default), full, "the default, written out");
+        let same = [("--accessibility-ignore", "heading-order, region")];
+        assert_eq!(found(&same).as_deref(), Some("20261207-130000-example.com"));
+        let unknown = [("--accessibility-standard", "wcag21aa")];
+        assert_eq!(
+            found(&unknown).as_deref(),
+            Some("20261207-130000-example.com"),
+            "the newest of those that differ"
+        );
 
         // A trial of a few pages is used only when there is nothing better.
         let trial = [("--max-visited-urls", "2")];

@@ -65,7 +65,8 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           BASE_URL="https://github.com/${{ github.repository }}/releases/download/v${VERSION}"
-          for SUFFIX in linux-x64 linux-arm64 macos-x64 macos-arm64; do
+          # Only archives that release.yml builds (tests/release_assets.rs)
+          for SUFFIX in linux-x64 linux-arm64; do
             FILE="siteone-crawler-v${VERSION}-${SUFFIX}.tar.gz"
             curl -sfL "${BASE_URL}/${FILE}" -o "${FILE}"
             SHA=$(sha256sum "${FILE}" | cut -d' ' -f1)
@@ -91,24 +92,14 @@ jobs:
             version "VERSION_PLACEHOLDER"
             license "MIT"
 
-            on_macos do
-              if Hardware::CPU.arm?
-                url "https://github.com/janreges/siteone-crawler/releases/download/v#{version}/siteone-crawler-v#{version}-macos-arm64.tar.gz"
-                sha256 "SHA_MACOS_ARM64_PLACEHOLDER"
-              else
-                url "https://github.com/janreges/siteone-crawler/releases/download/v#{version}/siteone-crawler-v#{version}-macos-x64.tar.gz"
-                sha256 "SHA_MACOS_X64_PLACEHOLDER"
-              end
-            end
+            depends_on :linux
 
-            on_linux do
-              if Hardware::CPU.arm?
-                url "https://github.com/janreges/siteone-crawler/releases/download/v#{version}/siteone-crawler-v#{version}-linux-arm64.tar.gz"
-                sha256 "SHA_LINUX_ARM64_PLACEHOLDER"
-              else
-                url "https://github.com/janreges/siteone-crawler/releases/download/v#{version}/siteone-crawler-v#{version}-linux-x64.tar.gz"
-                sha256 "SHA_LINUX_X64_PLACEHOLDER"
-              end
+            if Hardware::CPU.arm?
+              url "https://github.com/janreges/siteone-crawler/releases/download/v#{version}/siteone-crawler-v#{version}-linux-arm64.tar.gz"
+              sha256 "SHA_LINUX_ARM64_PLACEHOLDER"
+            else
+              url "https://github.com/janreges/siteone-crawler/releases/download/v#{version}/siteone-crawler-v#{version}-linux-x64.tar.gz"
+              sha256 "SHA_LINUX_X64_PLACEHOLDER"
             end
 
             def install
@@ -121,8 +112,6 @@ jobs:
           end
           FORMULA
           sed -i "s/VERSION_PLACEHOLDER/${VERSION}/g" tap/Formula/siteone-crawler.rb
-          sed -i "s/SHA_MACOS_ARM64_PLACEHOLDER/${SHA_MACOS_ARM64}/g" tap/Formula/siteone-crawler.rb
-          sed -i "s/SHA_MACOS_X64_PLACEHOLDER/${SHA_MACOS_X64}/g" tap/Formula/siteone-crawler.rb
           sed -i "s/SHA_LINUX_ARM64_PLACEHOLDER/${SHA_LINUX_ARM64}/g" tap/Formula/siteone-crawler.rb
           sed -i "s/SHA_LINUX_X64_PLACEHOLDER/${SHA_LINUX_X64}/g" tap/Formula/siteone-crawler.rb
 

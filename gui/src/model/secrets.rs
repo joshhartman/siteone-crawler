@@ -23,14 +23,18 @@ pub fn service_name(override_dir: Option<&Path>) -> String {
     let Some(dir) = override_dir else {
         return SERVICE.to_string();
     };
-    // FNV-1a over the lower-cased path (Windows paths do not distinguish case): stable across
-    // runs and versions, which a std hasher is not.
+    // Lower-cased: Windows paths do not distinguish case.
+    format!("{SERVICE} {:016x}", stable_hash(&dir.to_string_lossy().to_lowercase()))
+}
+
+/// FNV-1a: stable across runs and versions, which a std hasher is not.
+pub(super) fn stable_hash(text: &str) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in dir.to_string_lossy().to_lowercase().bytes() {
+    for byte in text.bytes() {
         hash ^= u64::from(byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    format!("{SERVICE} {hash:016x}")
+    hash
 }
 
 /// The scope of the working configuration's secrets.

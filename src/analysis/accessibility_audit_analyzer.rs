@@ -86,6 +86,7 @@ impl AccessibilityAuditAnalyzer {
         let visited = status.get_visited_urls();
         let mut audits = status.take_accessibility_audits();
         let by_id: HashMap<&str, &VisitedUrl> = visited.iter().map(|u| (u.uq_id.as_str(), u)).collect();
+        let mut asked_as = asked_by_target(status, &visited);
         let mut pages: Vec<(String, PageAudit)> = visited
             .iter()
             .filter(|_| self.selection.scope.pages())
@@ -102,7 +103,11 @@ impl AccessibilityAuditAnalyzer {
                     let audit = audits
                         .remove(&u.uq_id)
                         .unwrap_or_else(|| PageAudit::failed("the page was not opened in the browser".to_string()));
-                    (u.url.clone(), self.own_page(audit))
+                    let audit = PageAudit {
+                        asked_as: asked_as.remove(u.uq_id.as_str()).unwrap_or_default(),
+                        ..self.own_page(audit)
+                    };
+                    (u.url.clone(), audit)
                 })
             })
             .collect();
@@ -118,6 +123,7 @@ impl AccessibilityAuditAnalyzer {
                 Some(DocumentInput {
                     audit: audit_document(status, u)?,
                     url: u.url.clone(),
+                    asked_as: asked_as.remove(u.uq_id.as_str()).unwrap_or_default(),
                     found_on: by_id.get(u.source_uq_id.as_str()).map(|source| source.url.clone()),
                 })
             })
@@ -315,13 +321,47 @@ impl AccessibilityAuditAnalyzer {
     }
 }
 
+const MAX_REDIRECTS: usize = 10;
+
+/// Whether the user asked for this very address.
+fn is_asked(url: &VisitedUrl) -> bool {
+    [UrlSource::InitUrl as i32, UrlSource::UrlList as i32].contains(&url.source_attr)
+}
+
+/// Where a redirect leads.
+fn redirect_target(status: &Status, url: &VisitedUrl) -> Option<url::Url> {
+    if !(300..400).contains(&url.status_code) {
+        return None;
+    }
+    let headers = status.get_url_headers(&url.uq_id)?;
+    let mut target = url::Url::parse(&url.url).ok()?.join(headers.get("location")?).ok()?;
+    target.set_fragment(None);
+    Some(target)
+}
+
+/// The addresses the user asked for, by the id of the URL they lead to: themselves, or the end of
+/// their redirects as far as it was visited.
+fn asked_by_target<'a>(status: &Status, visited: &'a [VisitedUrl]) -> HashMap<&'a str, Vec<String>> {
+    let by_url: HashMap<&str, &VisitedUrl> = visited.iter().map(|u| (u.url.as_str(), u)).collect();
+    let mut asked_as: HashMap<&str, Vec<String>> = HashMap::new();
+    for asked in visited.iter().filter(|u| is_asked(u)) {
+        let mut end = asked;
+        for _ in 0..MAX_REDIRECTS {
+            let next = redirect_target(status, end).and_then(|target| by_url.get(target.as_str()).copied());
+            let Some(next) = next else { break };
+            end = next;
+        }
+        asked_as.entry(end.uq_id.as_str()).or_default().push(asked.url.clone());
+    }
+    asked_as
+}
+
 /// The page the user asked for when this is it, or where it redirects to: the start page, or one of
 /// `--url-list`, which may be on any host.
 fn asked_for<'a>(url: &'a VisitedUrl, by_id: &HashMap<&str, &'a VisitedUrl>) -> Option<&'a VisitedUrl> {
-    const MAX_REDIRECTS: usize = 10;
     let mut source = url;
     for _ in 0..MAX_REDIRECTS {
-        if source.source_attr == UrlSource::InitUrl as i32 || source.source_attr == UrlSource::UrlList as i32 {
+        if is_asked(source) {
             return Some(source);
         }
         if source.source_attr != UrlSource::Redirect as i32 {
@@ -335,22 +375,17 @@ fn asked_for<'a>(url: &'a VisitedUrl, by_id: &HashMap<&str, &'a VisitedUrl>) -> 
 /// The pages the user asked for that are not among `pages`, with the reason: the server did not answer
 /// with a page, or they redirect to an address that is not in the report either.
 fn not_opened(status: &Status, visited: &[VisitedUrl], pages: &[(String, PageAudit)]) -> Vec<(String, PageAudit)> {
-    const MAX_REDIRECTS: usize = 10;
     let listed: HashSet<&str> = pages.iter().map(|(url, _)| url.as_str()).collect();
     let by_url: HashMap<&str, &VisitedUrl> = visited.iter().map(|u| (u.url.as_str(), u)).collect();
-    let is_asked = |u: &&VisitedUrl| [UrlSource::InitUrl as i32, UrlSource::UrlList as i32].contains(&u.source_attr);
     let reason = |asked: &VisitedUrl| {
         let mut page = asked;
         for _ in 0..MAX_REDIRECTS {
             if listed.contains(page.url.as_str()) {
                 return None;
             }
-            let headers = status.get_url_headers(&page.uq_id).unwrap_or_default();
-            let location = headers
-                .get("location")
-                .filter(|_| (300..400).contains(&page.status_code));
-            let Some(location) = location else { break };
-            let target = url::Url::parse(&page.url).ok()?.join(location).ok()?;
+            let Some(target) = redirect_target(status, page) else {
+                break;
+            };
             match by_url.get(target.as_str()) {
                 Some(next) => page = next,
                 None if is_same_place(&asked.url, target.as_str()) => {
@@ -368,7 +403,7 @@ fn not_opened(status: &Status, visited: &[VisitedUrl], pages: &[(String, PageAud
             _ => Some(PageAudit::failed("the page could not be loaded".to_string())),
         }
     };
-    let asked = visited.iter().filter(is_asked);
+    let asked = visited.iter().filter(|u| is_asked(u));
     asked
         .filter_map(|asked| Some((asked.url.clone(), reason(asked)?)))
         .collect()
