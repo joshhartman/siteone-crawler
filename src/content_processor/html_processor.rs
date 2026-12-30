@@ -849,6 +849,24 @@ impl HtmlProcessor {
                 return full_match.to_string();
             }
 
+            // An unquoted value ends at whitespace: what follows it are other attributes, which stay as
+            // written. (The unquoted URL of a <meta> stands in its quoted `content`.)
+            if quote.is_empty()
+                && !attribute.eq_ignore_ascii_case("url")
+                && let Some(url_end) = value_raw.find(|c: char| c.is_ascii_whitespace())
+            {
+                let url_start = value_raw.as_ptr() as usize - full_match.as_ptr() as usize;
+                return match self.convert_attribute_value(attribute, &value_raw[..url_end], parsed_base_url) {
+                    Some(new_value) => format!(
+                        "{}{}{}",
+                        &full_match[..url_start],
+                        new_value,
+                        &full_match[url_start + url_end..]
+                    ),
+                    None => full_match.to_string(),
+                };
+            }
+
             match self.convert_attribute_value(attribute, value_raw, parsed_base_url) {
                 Some(new_value) => format!(
                     "{}{}{}{}{}{}{}",
@@ -2915,6 +2933,52 @@ mod tests {
         // --offline-export-remove-unwanted-code=0
         let kept = r#"<script src="../a.js" crossorigin="anonymous"></script>"#;
         assert_eq!(convert(kept, false), kept);
+    }
+
+    #[test]
+    fn an_unquoted_url_ends_at_whitespace_offline() {
+        let processor = HtmlProcessor::new(make_config());
+        let page = ParsedUrl::parse("https://example.com/blog/", None);
+        for (tag, expected) in [
+            (
+                "<link rel=stylesheet href=/a.css media=all>",
+                "<link rel=stylesheet href=../a.css media=all>",
+            ),
+            (
+                r#"<link href=/a.css rel="stylesheet" title='A b' />"#,
+                r#"<link href=../a.css rel="stylesheet" title='A b' />"#,
+            ),
+            (
+                "<script src=/a.js defer></script>",
+                "<script src=../a.js defer></script>",
+            ),
+            (
+                "<script src = /a.js\n async></script>",
+                "<script src = ../a.js\n async></script>",
+            ),
+            (
+                r#"<a href=/about class="b c">x</a>"#,
+                r#"<a href=../about.html class="b c">x</a>"#,
+            ),
+            ("<a class=b href=/about>x</a>", "<a class=b href=../about.html>x</a>"),
+            (
+                r#"<script>var a = "<a href=/about class=b>x</a>";</script>"#,
+                r#"<script>var a = "<a href=../about.html class=b>x</a>";</script>"#,
+            ),
+            // A space in a quoted URL is part of it
+            (
+                r#"<a href="/my page" class=b>x</a>"#,
+                r#"<a href="../my_page.html" class=b>x</a>"#,
+            ),
+            (
+                "<link href='/my file.css' media=all>",
+                "<link href='../my_file.css' media=all>",
+            ),
+        ] {
+            let mut html = tag.to_string();
+            processor.apply_content_changes_for_offline_version(&mut html, ContentTypeId::Html, &page, false);
+            assert_eq!(html, expected, "from {tag}");
+        }
     }
 
     #[test]

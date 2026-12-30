@@ -3600,6 +3600,7 @@ fn offline_export_removes_integrity_of_downloaded_files() {
 <link rel="stylesheet" href="http://cdn.test:{port}/style.css" integrity="sha384-css" crossorigin="anonymous">
 <script src="http://cdn.test:{port}/app.js" integrity="sha384-js" crossorigin="anonymous"></script>
 <link rel="stylesheet" href="http://remote.test/remote.css" integrity="sha384-remote" crossorigin="anonymous">
+<script src=/local.js crossorigin defer></script>
 </head><body>Home</body></html>"#
         ),
     )
@@ -3611,6 +3612,7 @@ fn offline_export_removes_integrity_of_downloaded_files() {
     .expect("css");
     std::fs::write(site.join("fonts/x.woff2"), "FONT").expect("font");
     std::fs::write(site.join("app.js"), "var a = 1;").expect("js");
+    std::fs::write(site.join("local.js"), "var b = 1;").expect("js");
     let export = tmp.path.join("export");
 
     let output = run_crawler(&[
@@ -3640,6 +3642,7 @@ fn offline_export_removes_integrity_of_downloaded_files() {
         r#"href="_cdn.test/style.css""#,
         r#"src="_cdn.test/app.js""#,
         r#"href="http://remote.test/remote.css" integrity="sha384-remote" crossorigin="anonymous">"#,
+        "<script src=local.js defer>",
     ] {
         assert!(index.contains(expected), "missing {expected} in {index}");
     }
