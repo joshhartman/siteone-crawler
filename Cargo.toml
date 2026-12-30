@@ -22,6 +22,13 @@ path = "src/main.rs"
 members = [".", "gui"]
 default-members = ["."]
 
+# `cargo test --workspace` links over 30 binaries, each with its own full PDB. With full debug info
+# one link commits about 3 GB, so parallel links exhaust the RAM. Line tables keep file and line in
+# backtraces. To inspect variables in a debugger, set `CARGO_PROFILE_DEV_DEBUG=full` for that build.
+# `cargo test` inherits this profile.
+[profile.dev]
+debug = "line-tables-only"
+
 [dependencies]
 tokio = { version = "1", features = ["full"] }
 reqwest = { version = "0.13", features = ["gzip", "brotli", "deflate", "rustls", "socks", "cookies", "stream", "blocking", "multipart"] }
