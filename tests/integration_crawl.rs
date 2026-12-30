@@ -3583,6 +3583,69 @@ fn force_relative_urls_exports_variant_references_of_external_stylesheets() {
     assert_eq!(dangling_references(&export), Vec::<String>::new());
 }
 
+/// The export rewrites the `url()` of a downloaded stylesheet, so the Subresource Integrity checksum
+/// of the page no longer matches the exported file and the browser would refuse to load it. A tag
+/// that still leads to the remote file keeps its checksum.
+#[test]
+fn offline_export_removes_integrity_of_downloaded_files() {
+    let tmp = TempDir::new("offline-integrity");
+    let site = tmp.path.join("site");
+    std::fs::create_dir_all(site.join("fonts")).expect("site dir");
+    let server = RedirectServer::start(&site, Vec::new());
+    let port = server.port();
+    std::fs::write(
+        site.join("index.html"),
+        format!(
+            r#"<html><head><title>Home</title>
+<link rel="stylesheet" href="http://cdn.test:{port}/style.css" integrity="sha384-css" crossorigin="anonymous">
+<script src="http://cdn.test:{port}/app.js" integrity="sha384-js" crossorigin="anonymous"></script>
+<link rel="stylesheet" href="http://remote.test/remote.css" integrity="sha384-remote">
+</head><body>Home</body></html>"#
+        ),
+    )
+    .expect("index.html");
+    std::fs::write(
+        site.join("style.css"),
+        "@font-face{font-family:x;src:url(/fonts/x.woff2)}",
+    )
+    .expect("css");
+    std::fs::write(site.join("fonts/x.woff2"), "FONT").expect("font");
+    std::fs::write(site.join("app.js"), "var a = 1;").expect("js");
+    let export = tmp.path.join("export");
+
+    let output = run_crawler(&[
+        NO_CONFIG_FILE,
+        &format!("--url=http://site.test:{port}/"),
+        &format!("--resolve=site.test:{port}:127.0.0.1"),
+        &format!("--resolve=cdn.test:{port}:127.0.0.1"),
+        "--allowed-domain-for-external-files=cdn.test",
+        LOCAL_ANALYZERS,
+        "--http-cache-dir=",
+        &format!("--offline-export-dir={}", export.display()),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let css = std::fs::read_to_string(export.join("_cdn.test/style.css")).expect("the CDN stylesheet");
+    assert!(
+        css.contains("url(fonts/x.woff2)"),
+        "the export rewrites the file: {css}"
+    );
+    let index = std::fs::read_to_string(export.join("index.html")).expect("index.html");
+    for expected in [
+        r#"href="_cdn.test/style.css""#,
+        r#"src="_cdn.test/app.js""#,
+        r#"href="http://remote.test/remote.css" integrity="sha384-remote""#,
+    ] {
+        assert!(index.contains(expected), "missing {expected} in {index}");
+    }
+    assert_eq!(index.matches("integrity").count(), 1, "{index}");
+}
+
 /// #109: an image's attribute text is one attribute value (nothing in it is crawled or rewritten),
 /// and a `>` in a quoted image URL does not end the tag, so that image is downloaded and exported.
 #[test]

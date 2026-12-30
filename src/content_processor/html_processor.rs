@@ -319,6 +319,12 @@ static RE_CROSSORIGIN_LINK: Lazy<Regex> =
 static RE_CROSSORIGIN_SCRIPT: Lazy<Regex> =
     Lazy::new(|| Regex::new(r#"(?i)(<script[^>]+)\s*crossorigin(\s*=\s*["']?.*?["']?)?(\s*[^>]*>)"#).unwrap());
 
+/// `<link>` and `<script>` start tags, read like `RE_IMG_OR_SOURCE_TAG`: 1 = tag name, 2 = attributes.
+static RE_LINK_OR_SCRIPT_TAG: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#"(?is)<(link|script)([\s/](?:[\s/]|[^\s/>=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>][^\s>]*)?)?)*)>"#)
+        .unwrap()
+});
+
 static RE_SCRIPT_BLOCK: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?is)<script[^>]*>(.*?)</script>").unwrap());
 
 static RE_SOCNET_IFRAME: Lazy<Regex> =
@@ -906,6 +912,46 @@ impl HtmlProcessor {
         result
     }
 
+    /// Remove `integrity` from the `<link>` and `<script>` tags that lead to a local file: the export
+    /// changes the files it stores, so the checksum no longer matches and the browser refuses to load
+    /// them. Runs after the URL rewriting: a URL that is still absolute leads to the unchanged remote file.
+    fn remove_integrity_of_local_files(&self, html: &str) -> String {
+        let replace_tag = |tag: &regex::Captures, in_script: bool| {
+            let url_attribute = if tag[1].eq_ignore_ascii_case("link") {
+                "href"
+            } else {
+                "src"
+            };
+            let is_local = RE_TAG_ATTRIBUTE
+                .captures_iter(&tag[2])
+                .find(|attribute| attribute[2].eq_ignore_ascii_case(url_attribute))
+                .and_then(|attribute| image_attribute_value(&attribute, in_script).map(|(_, value)| value.to_string()))
+                .is_some_and(|value| {
+                    let url = decode_attribute_value(&value);
+                    let url = url.trim_ascii();
+                    !RE_EXTERNAL_URL.is_match(url) && !utils::has_non_http_scheme(url)
+                });
+            if !is_local {
+                return tag[0].to_string();
+            }
+            let attributes = RE_TAG_ATTRIBUTE.replace_all(&tag[2], |attribute: &regex::Captures| {
+                if attribute[2].eq_ignore_ascii_case("integrity") {
+                    String::new()
+                } else {
+                    attribute[0].to_string()
+                }
+            });
+            format!("<{}{}>", &tag[1], attributes)
+        };
+        split_at_scripts(html)
+            .into_iter()
+            .enumerate()
+            .map(|(i, part)| {
+                RE_LINK_OR_SCRIPT_TAG.replace_all(part, |tag: &regex::Captures| replace_tag(tag, i % 2 == 1))
+            })
+            .collect()
+    }
+
     /// Apply specific HTML changes for offline version
     #[allow(clippy::too_many_arguments)]
     fn apply_specific_html_changes(
@@ -949,6 +995,8 @@ impl HtmlProcessor {
                 })
                 .to_string();
         }
+
+        *html = self.remove_integrity_of_local_files(html);
 
         // Remove crossorigin attributes
         if remove_cross_origins {
@@ -2724,6 +2772,61 @@ mod tests {
             r#"renderer-url="./../_astro/client.js""#,
         ] {
             assert!(html.contains(expected), "missing {expected} in {html}");
+        }
+    }
+
+    #[test]
+    fn integrity_is_removed_from_tags_that_lead_to_a_local_file() {
+        let mut config = make_config();
+        let allow_static: crate::content_processor::base_processor::DomainAllowFn =
+            std::sync::Arc::new(|domain: &str| domain == "cdn.example.net");
+        config.is_domain_allowed_for_static_files = Some(allow_static);
+        let processor = HtmlProcessor::new(config);
+        let page = ParsedUrl::parse("https://example.com/blog/", None);
+        let convert = |tag: &str| {
+            let mut html = format!("<html><head>{tag}</head><body></body></html>");
+            // The checksum is stale whether or not unwanted code is removed
+            processor.apply_content_changes_for_offline_version(&mut html, ContentTypeId::Html, &page, false);
+            let end = html.find("<script>var ").expect("the script added to the head");
+            html["<html><head>".len()..end].to_string()
+        };
+        for (tag, expected) in [
+            (
+                r#"<link rel="stylesheet" href="https://cdn.example.net/a.css" integrity="sha384-a/b+c=" media="all">"#,
+                r#"<link rel="stylesheet" href="../_cdn.example.net/a.css" media="all">"#,
+            ),
+            (
+                "<link integrity='sha384-a/b+c=' rel='stylesheet' href='/a.css'/>",
+                "<link rel='stylesheet' href='../a.css'/>",
+            ),
+            (
+                "<link rel=stylesheet integrity=sha384-a/b+c= href='/a.css' />",
+                "<link rel=stylesheet href='../a.css' />",
+            ),
+            (
+                "<LINK REL=\"stylesheet\" HREF=\"/a.css\"\n  INTEGRITY = \"sha256-a\n sha384-b\">",
+                "<LINK REL=\"stylesheet\" HREF=\"../a.css\">",
+            ),
+            (
+                r#"<script src="https://cdn.example.net/a.js" integrity="sha384-a" defer></script>"#,
+                r#"<script src="../_cdn.example.net/a.js" defer></script>"#,
+            ),
+            (
+                r#"<script>document.write('<script src="/a.js" integrity="sha384-a"><\/script>')</script>"#,
+                r#"<script>document.write('<script src="../a.js"><\/script>')</script>"#,
+            ),
+        ] {
+            assert_eq!(convert(tag), expected, "from {tag}");
+        }
+        // A remote file keeps its checksum, and other attributes and text are not touched
+        for unchanged in [
+            r#"<link rel="stylesheet" href="https://remote.example.org/a.css" integrity="sha384-a">"#,
+            "<script integrity=sha384-a src=https://remote.example.org/a.js></script>",
+            r#"<link rel="stylesheet" href="data:text/css,a{}" integrity="sha384-a">"#,
+            r#"<script src="../a.js" data-integrity="sha384-a" title='integrity="sha384-a"'></script>"#,
+            r#"<p integrity="sha384-a">The integrity="sha384-a" attribute of &lt;link integrity="sha384-a"&gt;</p>"#,
+        ] {
+            assert_eq!(convert(unchanged), unchanged);
         }
     }
 
