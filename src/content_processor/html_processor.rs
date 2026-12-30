@@ -32,7 +32,8 @@ static HTML_EXT_REGEX: Lazy<Regex> = Lazy::new(|| {
 /// scripts: a quoted value runs to its own closing quote, as the browser reads it, so an
 /// apostrophe in a double-quoted value is part of the URL (`href="/o'c.css"`). `script` is for
 /// the text of scripts, where markup is built from strings (`'<a href="/p/' + id + '">'`): there
-/// a quote of either kind ends the value. A pattern without `script` is not read in scripts.
+/// a quote of either kind ends the value, and a value joined with code of the script is no URL
+/// (`is_joined_with_code`). A pattern without `script` is not read in scripts.
 struct AttributePattern {
     markup: Regex,
     script: Option<Regex>,
@@ -83,6 +84,7 @@ impl AttributePattern {
                     && scripts
                         .iter()
                         .any(|script| script.start <= value.start() && value.start() < script.end)
+                    && !is_joined_with_code(html, value.range(), false)
                 {
                     matches.push((tag.range(), value.as_str()));
                 }
@@ -551,13 +553,10 @@ impl HtmlProcessor {
             UrlSource::LinkHref,
         );
 
-        // .src = "..." (lazy loading in JS)
-        add_hits(
-            found_urls,
-            capture_hits(&RE_DOT_SRC, html),
-            &source_url_str,
-            UrlSource::InlineScriptSrc,
-        );
+        // .src = "..." (lazy loading in JS), not the first piece of a joined URL
+        let mut dot_srcs = capture_hits(&RE_DOT_SRC, html);
+        dot_srcs.retain(|hit| !is_joined_with_code(html, hit.offset..hit.offset + hit.url.len(), true));
+        add_hits(found_urls, dot_srcs, &source_url_str, UrlSource::InlineScriptSrc);
 
         // NextJS chunks (built from the matched path; the offset is where the match starts)
         let mut next_js_chunks: Vec<(String, usize)> = Vec::new();
@@ -900,27 +899,13 @@ impl HtmlProcessor {
         }
         let replace_callback =
             |caps: &regex::Captures| -> String { replace(&caps[0], [1, 2, 3, 4, 5, 6].map(|i| group(caps, i))) };
-        // In the text of a script a quote may end a string of the script, and what follows is code that
-        // the URL is joined with. Such a value stays as written:
-        // - `'<a href="/p/' + id + '">'`: it opens with one kind of quote, the other kind follows
-        // - `'<a href=/p/' + id + '>'`, `"<a href=\"/p\">"`: it has no quote before it, but one after it
-        // - `'<a href=' + url + '>'`: it is the code between two strings
-        // - `a.href = "/p/" + id`: the string that a property is set to goes on
+        // In the text of a script a value that is joined with code stays as written
         let replace_in_script = |caps: &regex::Captures| -> String {
-            let value = group(caps, 5);
-            let after_value = caps.get(5).map_or("", |value| {
-                &caps[0][value.end() - caps.get(0).map_or(0, |m| m.start())..]
+            let match_start = caps.get(0).map_or(0, |m| m.start());
+            let is_joined = caps.get(5).is_some_and(|value| {
+                let value = value.start() - match_start..value.end() - match_start;
+                is_joined_with_code(&caps[0], value, group(caps, 1) == ".")
             });
-            let is_joined = match group(caps, 4) {
-                "" => after_value.starts_with(['"', '\'']) && !value.contains(|c: char| c.is_ascii_whitespace()),
-                quote => {
-                    let after_quote = after_value.strip_prefix(quote);
-                    (after_quote.is_none() && after_value.starts_with(['"', '\'']))
-                        || RE_SCRIPT_CODE.is_match(value)
-                        || (group(caps, 1) == "."
-                            && after_quote.is_some_and(|code| code.trim_start().starts_with(['+', '.'])))
-                }
-            };
             if is_joined {
                 caps[0].to_string()
             } else {
@@ -1724,6 +1709,27 @@ fn unquoted_link_attributes<'a>(html: &'a str, name: &str) -> Vec<(&'a str, &'a 
     found
 }
 
+/// Whether the attribute value at `value` in `text`, the text of a script, is only a piece of a URL that
+/// the script joins, or code: a quote may end a string of the script, and what follows is code.
+/// - `'<a href="/p/' + id + '">'`: it opens with one kind of quote, the other kind follows
+/// - `'<a href=/p/' + id + '>'`, `"<a href=\"/p\">"`: it has no quote before it, but one after it
+/// - `'<a href=' + url + '>'`: it is the code between two strings
+/// - `a.href = "/p/" + id` (`is_property`): the string that a property is set to goes on
+fn is_joined_with_code(text: &str, value: Range<usize>, is_property: bool) -> bool {
+    let after_value = &text[value.end..];
+    let quote = text[..value.start].chars().next_back();
+    let value = &text[value];
+    match quote.filter(|c| matches!(c, '"' | '\'')) {
+        None => after_value.starts_with(['"', '\'']) && !value.contains(|c: char| c.is_ascii_whitespace()),
+        Some(quote) => {
+            let after_quote = after_value.strip_prefix(quote);
+            (after_quote.is_none() && after_value.starts_with(['"', '\'']))
+                || RE_SCRIPT_CODE.is_match(value)
+                || (is_property && after_quote.is_some_and(|code| code.trim_start().starts_with(['+', '.'])))
+        }
+    }
+}
+
 /// Whether the value of an attribute captured by `RE_TAG_ATTRIBUTE` in the text of a script is code of the
 /// script or joined to it (`crossorigin=' + value + '`), not just text of the tag.
 fn is_joined_in_script(attribute: &regex::Captures) -> bool {
@@ -2004,9 +2010,9 @@ mod tests {
     }
 
     #[test]
-    fn markup_built_in_a_script_is_read_as_before() {
+    fn markup_built_in_a_script_is_neither_crawled_nor_rewritten() {
         // In a script a quote inside an attribute value is where a string of the script ends:
-        // the value is cut there, as it always was, and the script is not rewritten otherwise
+        // the value is only a piece of a URL
         let processor = HtmlProcessor::new(make_config());
         let html = "<html><body><script>\
             var a = '<a href=\"/p/' + id + '\">x</a>';\
@@ -2018,7 +2024,7 @@ mod tests {
             .into_iter()
             .map(|(url, _)| url)
             .collect();
-        assert_eq!(urls, ["/js/", "/p/"]);
+        assert_eq!(urls, Vec::<String>::new());
 
         let page = ParsedUrl::parse("https://example.com/dir/", None);
         let mut exported = html.to_string();
@@ -3135,6 +3141,58 @@ mod tests {
         ] {
             assert_eq!(convert(script), expected, "from {script}");
         }
+    }
+
+    #[test]
+    fn urls_joined_in_scripts_are_not_crawled() {
+        let processor = HtmlProcessor::new(make_config());
+        let found = |script: &str| -> Vec<String> {
+            found_urls_by_source(&processor, &format!("<script>{script}</script>"))
+                .into_iter()
+                .map(|(url, _)| url)
+                .collect()
+        };
+        let mut wrong = Vec::new();
+        for script in [
+            "x = '<a href=' + url + '>';",
+            r#"x = "<a href="+url+">x</a>";"#,
+            "x = '<a href='.concat(url, '>');",
+            "x = ['<a href=', url, '>'].join('');",
+            "x = '<a href=/p' + id + '.html>';",
+            "x = '<a href=\"/p/' + id + '\">x</a>';",
+            r#"x = "<a href=\"/p/" + id + "\">x</a>";"#,
+            r#"im.src = "/img/" + "pic";"#,
+            "im.src='/img/'.concat(n);",
+            "x = '<link rel=stylesheet href=' + url + '>';",
+            "x = '<link rel=preload href=/js/a.js?v=' + v + '>';",
+            r"x = '<script src=/js/'+n+'.js><\/script>';",
+            "x = '<video src=' + url + '></video><audio src=/a/' + n + '></audio>';",
+            "x = '<link rel=preload as=image imagesrcset=' + set + '>';",
+        ] {
+            let urls = found(script);
+            if !urls.is_empty() {
+                wrong.push(format!("{script} => {urls:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "nothing should be found: {wrong:#?}");
+        // Complete URLs are still found
+        for (script, expected) in [
+            ("x = '<a href=/about>x</a>';", "/about"),
+            ("x = '<a href=/about class=' + c + '>x</a>';", "/about"),
+            (r#"x = "<a href='/about'>x</a>";"#, "/about"),
+            ("x = '<a href=\"/about\">' + name + '</a>';", "/about"),
+            (r#"x = "{\"href\":\"https://example.com/about\"}";"#, "/about"),
+            (r#"a.src = "/js/a.js"; b = 1 + 1;"#, "/js/a.js"),
+            (r"x = '<script src=/js/a.js><\/script>';", "/js/a.js"),
+            ("x = '<link rel=stylesheet href=/a.css>' + y;", "/a.css"),
+        ] {
+            assert_eq!(found(script), [expected], "from {script}");
+        }
+        // Also the one that an event handler sets
+        assert_eq!(
+            found_urls_by_source(&processor, r#"<p onclick="im.src='/img/a.png'">x</p>"#),
+            [("/img/a.png".to_string(), UrlSource::InlineScriptSrc)]
+        );
     }
 
     #[test]
