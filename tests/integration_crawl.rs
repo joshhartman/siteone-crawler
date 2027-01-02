@@ -2020,10 +2020,6 @@ fn default_user_agent_names_the_fixed_chrome_version() {
         user_agents_of("GET /robots.txt "),
         vec![format!("user-agent: {}", signature.to_ascii_lowercase())]
     );
-    let crawler_info = format!("x-crawler-info: {signature}/{}", siteone_crawler::version::CODE).to_ascii_lowercase();
-    for head in &requests {
-        assert!(head.to_ascii_lowercase().contains(&crawler_info), "{head}");
-    }
 
     let json: serde_json::Value =
         serde_json::from_str(&String::from_utf8_lossy(&output.stdout)).expect("JSON on stdout");

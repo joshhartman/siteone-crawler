@@ -16,7 +16,6 @@ use base64::Engine as _;
 use super::http_response::HttpResponse;
 use crate::engine::fetcher::Fetcher;
 use crate::error::{CrawlerError, CrawlerResult};
-use crate::version;
 use async_trait::async_trait;
 
 /// Async HTTP client for crawling with caching, proxy, and auth support
@@ -160,9 +159,6 @@ impl HttpClient {
 
         // Build request headers
         let mut request_headers = HeaderMap::new();
-        if let Ok(v) = HeaderValue::from_str(&format!("{}/{}", version::USER_AGENT_SIGNATURE, version::CODE)) {
-            request_headers.insert("x-crawler-info", v);
-        }
         if let Ok(v) = HeaderValue::from_str(user_agent) {
             request_headers.insert(reqwest::header::USER_AGENT, v);
         }
