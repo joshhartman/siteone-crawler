@@ -10,7 +10,6 @@ use crate::components::summary::summary::Summary;
 use crate::components::super_table::SuperTable;
 use crate::extra_column::ExtraColumn;
 use crate::output::output::{BasicStats, CrawlerInfo, Output};
-use crate::output::output_type::OutputType;
 use crate::output::progress_reporter::ProgressReporter;
 use crate::scoring::ci_gate::CiGateResult;
 use crate::scoring::quality_score::QualityScores;
@@ -173,10 +172,6 @@ impl TextOutput {
             println!("{line}");
             let _ = std::io::stdout().flush();
         }
-    }
-
-    pub fn get_output_text(&self) -> &str {
-        &self.output_text
     }
 
     fn get_url_column_size(&mut self) -> usize {
@@ -800,10 +795,6 @@ impl Output for TextOutput {
     fn add_summary(&mut self, summary: &mut Summary) {
         self.add_to_output("\n");
         self.add_to_output(&summary.get_as_console_text());
-    }
-
-    fn get_type(&self) -> OutputType {
-        OutputType::Text
     }
 
     fn end(&mut self) {

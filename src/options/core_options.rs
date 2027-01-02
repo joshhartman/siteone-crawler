@@ -54,13 +54,6 @@ impl StorageType {
             ))),
         }
     }
-
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            StorageType::Memory => "memory",
-            StorageType::File => "file",
-        }
-    }
 }
 
 #[derive(Debug, Clone, serde::Serialize)]

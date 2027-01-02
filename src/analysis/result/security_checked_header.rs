@@ -61,14 +61,4 @@ impl SecurityCheckedHeader {
             .collect();
         words.join("-").replace("Xss", "XSS")
     }
-
-    pub fn get_severity_name(&self) -> &'static str {
-        match self.highest_severity {
-            Some(SEVERITY_OK) => "ok",
-            Some(SEVERITY_NOTICE) => "notice",
-            Some(SEVERITY_WARNING) => "warning",
-            Some(SEVERITY_CRITICAL) => "critical",
-            _ => "unknown",
-        }
-    }
 }

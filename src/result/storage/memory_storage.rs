@@ -51,11 +51,6 @@ impl Storage for MemoryStorage {
         }
     }
 
-    fn delete(&mut self, uq_id: &str) -> CrawlerResult<()> {
-        self.storage.remove(uq_id);
-        Ok(())
-    }
-
     fn delete_all(&mut self) -> CrawlerResult<()> {
         self.storage.clear();
         Ok(())

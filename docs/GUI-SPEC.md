@@ -1215,8 +1215,8 @@ sorts; the Link checker tab filters and joins *Found on*; Stop → Force quit; c
 asks first, also while the window is minimized; a finished run reopens from History after a
 restart; every control on every page has an accessible name. The run-page tests drive a
 scripted child through the `ChildControl` seam (and a scripted check through `CheckControl`);
-`ui_start.rs`, `ui_run_e2e.rs`, `ui_link_check_e2e.rs`, `ui_link_data_e2e.rs` and `ui_retry_e2e.rs` use the real crawler binary when it is
-built. `ui_link_check_e2e.rs` crawls a site on `127.0.0.1` that links to a second one on
+`ui_start.rs`, `ui_run_e2e.rs`, `ui_link_check_e2e.rs`, `ui_link_data_e2e.rs` and `ui_retry_e2e.rs` use the real crawler binary,
+which they build when needed. `ui_link_check_e2e.rs` crawls a site on `127.0.0.1` that links to a second one on
 `localhost`: the crawl makes no request to the second site; *Check external links now* and the
 automatic check request each link once and nothing else; the dead link (with its link text) and the
 working one (with its title) show in Link checker; the URLs tab shows page titles; the run reopens

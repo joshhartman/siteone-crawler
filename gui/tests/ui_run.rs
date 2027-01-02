@@ -808,7 +808,7 @@ fn the_external_link_check_shows_progress_and_stop_keeps_what_was_checked() {
     );
     assert!(all.iter().any(|row| row.status == "200" && row.title.is_some()));
     let first_ok = all.iter().position(|row| row.status == "200").expect("an OK link");
-    assert!(all[..first_ok].iter().all(|row| row.status != "200"));
+    assert!(all[first_ok..].iter().all(|row| row.status == "200"));
 }
 
 /// The texts of the drawn labels that end with `suffix`.

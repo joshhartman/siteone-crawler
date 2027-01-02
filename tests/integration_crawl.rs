@@ -100,10 +100,7 @@ fn crawl_siteone_content_type_counts() {
 // =========================================================================
 
 #[test]
-#[ignore]
 fn crawl_nonexistent_domain_exits_with_code_3() {
-    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-
     let domain = format!(
         "https://nonexistent-{}.invalid",
         std::time::SystemTime::now()
@@ -115,6 +112,7 @@ fn crawl_nonexistent_domain_exits_with_code_3() {
     let output = run_crawler(&[
         &format!("--url={}", domain),
         "--single-page",
+        LOCAL_ANALYZERS,
         "--timeout=5",
         "--http-cache-dir=",
     ]);
@@ -132,10 +130,7 @@ fn crawl_nonexistent_domain_exits_with_code_3() {
 // =========================================================================
 
 #[test]
-#[ignore]
 fn crawl_nonexistent_domain_ci_exits_with_code_10() {
-    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-
     let domain = format!(
         "https://nonexistent-{}.invalid",
         std::time::SystemTime::now()
@@ -147,6 +142,7 @@ fn crawl_nonexistent_domain_ci_exits_with_code_10() {
     let output = run_crawler(&[
         &format!("--url={}", domain),
         "--single-page",
+        LOCAL_ANALYZERS,
         "--timeout=5",
         "--ci",
         "--http-cache-dir=",
@@ -206,16 +202,16 @@ fn crawl_siteone_offline_export() {
         index_html.contains("getting-started/quick-start-guide/index.html"),
         "index.html should contain relative link to getting-started/quick-start-guide/index.html"
     );
-    // Should contain relative CSS reference
+    // CSS references are relative, not root-relative
     assert!(
-        index_html.contains("_astro/index.BRwACyc2.css") || index_html.contains("_astro/"),
-        "index.html should contain relative reference to CSS in _astro/"
+        index_html.contains("href=\"_astro/") && !index_html.contains("href=\"/_astro/"),
+        "index.html should reference the CSS in _astro/ relatively"
     );
     // Should NOT contain absolute https://crawler.siteone.io links for internal pages
     // (external links like GitHub are OK)
     let internal_absolute_links: Vec<&str> = index_html
         .match_indices("href=\"https://crawler.siteone.io")
-        .map(|(i, _)| &index_html[i..i.min(index_html.len()).min(i + 80)])
+        .map(|(i, _)| index_html[i..].split('>').next().unwrap_or_default())
         .collect();
     assert!(
         internal_absolute_links.is_empty(),
@@ -228,7 +224,7 @@ fn crawl_siteone_offline_export() {
         .expect("Failed to read overview page");
     // From introduction/overview/ the root is ../../
     assert!(
-        overview_html.contains("../../index.html") || overview_html.contains("../../"),
+        overview_html.contains("../../"),
         "Overview page should have ../../ relative paths to root"
     );
 

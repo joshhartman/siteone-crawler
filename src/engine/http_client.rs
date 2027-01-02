@@ -806,12 +806,6 @@ mod tests {
         assert!(client.get_cache_file_path("any-key").is_none());
     }
 
-    #[test]
-    fn http_client_implements_fetcher() {
-        fn assert_fetcher<T: crate::engine::fetcher::Fetcher>() {}
-        assert_fetcher::<HttpClient>();
-    }
-
     const PAGE: &[u8] = b"<html><body><p>Hello, compressed world!</p></body></html>";
 
     fn gzip_compress(data: &[u8]) -> Vec<u8> {

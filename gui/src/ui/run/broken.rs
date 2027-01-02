@@ -63,8 +63,6 @@ pub enum Where {
 }
 
 impl Where {
-    pub const ALL: [Where; 3] = [Where::InternalPage, Where::InternalAsset, Where::External];
-
     pub fn label(self) -> &'static str {
         match self {
             Where::InternalPage => "Internal page",

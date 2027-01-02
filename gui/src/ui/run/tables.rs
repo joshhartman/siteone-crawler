@@ -41,11 +41,6 @@ impl TablesUi {
             .collect();
         self.rows_for = Some(key);
     }
-
-    /// The rows of the selected table shown now (tests).
-    pub fn shown_rows(&self) -> &[u32] {
-        &self.rows
-    }
 }
 
 pub fn show(ui: &mut Ui, view: &RunView<'_>, tables: &mut TablesUi, focus: bool, actions: &mut Vec<RunAction>) {

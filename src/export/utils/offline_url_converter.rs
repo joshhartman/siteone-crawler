@@ -135,15 +135,6 @@ impl OfflineUrlConverter {
         }
     }
 
-    /// Get depth of base URL path in target offline version.
-    pub fn get_offline_base_url_depth(url: &ParsedUrl) -> usize {
-        let trimmed = url.path.trim_start_matches('/').trim();
-        if trimmed.is_empty() {
-            return 0;
-        }
-        trimmed.matches('/').count()
-    }
-
     /// With `--offline-export-preserve-url-structure`: is the page at `url` stored as
     /// `<path>/index.html`? True for extension-less paths that are neither the root nor end with `/`
     /// (those are stored as `<path>index.html` anyway).
@@ -641,95 +632,6 @@ mod tests {
     fn convert(initial: &str, base: &str, target: &str, attribute: Option<&str>) -> String {
         let mut converter = make_converter(initial, base, target, attribute);
         converter.convert_url_to_relative(true)
-    }
-
-    // =========================================================================
-    // getOfflineBaseUrlDepth tests
-    // =========================================================================
-
-    #[test]
-    fn depth_root() {
-        assert_eq!(
-            OfflineUrlConverter::get_offline_base_url_depth(&ParsedUrl::parse("/", None)),
-            0
-        );
-    }
-
-    #[test]
-    fn depth_file() {
-        assert_eq!(
-            OfflineUrlConverter::get_offline_base_url_depth(&ParsedUrl::parse("/foo", None)),
-            0
-        );
-    }
-
-    #[test]
-    fn depth_dir() {
-        assert_eq!(
-            OfflineUrlConverter::get_offline_base_url_depth(&ParsedUrl::parse("/foo/", None)),
-            1
-        );
-    }
-
-    #[test]
-    fn depth_file_in_dir() {
-        assert_eq!(
-            OfflineUrlConverter::get_offline_base_url_depth(&ParsedUrl::parse("/foo/bar", None)),
-            1
-        );
-    }
-
-    #[test]
-    fn depth_nested_dir() {
-        assert_eq!(
-            OfflineUrlConverter::get_offline_base_url_depth(&ParsedUrl::parse("/foo/bar/", None)),
-            2
-        );
-    }
-
-    #[test]
-    fn depth_root_with_query() {
-        // /?param=1 → /index.queryMd5Hash.html → depth 0
-        assert_eq!(
-            OfflineUrlConverter::get_offline_base_url_depth(&ParsedUrl::parse("/?param=1", None)),
-            0
-        );
-    }
-
-    #[test]
-    fn depth_file_with_query() {
-        // /foo?param=1 → /foo.queryMd5Hash.html → depth 0
-        assert_eq!(
-            OfflineUrlConverter::get_offline_base_url_depth(&ParsedUrl::parse("/foo?param=1", None)),
-            0
-        );
-    }
-
-    #[test]
-    fn depth_dir_with_query() {
-        // /foo/?param=1 → /foo/index.queryMd5Hash.html → depth 1
-        assert_eq!(
-            OfflineUrlConverter::get_offline_base_url_depth(&ParsedUrl::parse("/foo/?param=1", None)),
-            1
-        );
-    }
-
-    #[test]
-    fn depth_file_in_dir_with_query() {
-        // /foo/bar?param=1 → /foo/bar.queryMd5Hash.html → depth 1
-        assert_eq!(
-            OfflineUrlConverter::get_offline_base_url_depth(&ParsedUrl::parse("/foo/bar?param=1", None)),
-            1
-        );
-    }
-
-    #[test]
-    fn depth_nested_dir_with_query() {
-        // /foo/bar/?param=1 → /foo/bar/index.queryMd5Hash.html → depth 2
-        assert_eq!(
-            OfflineUrlConverter::get_offline_base_url_depth(&ParsedUrl::parse("/foo/bar/?param=1", None)),
-            2
-        );
     }
 
     // =========================================================================

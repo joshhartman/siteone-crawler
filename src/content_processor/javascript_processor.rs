@@ -278,9 +278,7 @@ fn starts_statement(before: &str) -> bool {
 }
 
 pub struct JavaScriptProcessor {
-    #[allow(dead_code)]
     config: ProcessorConfig,
-    debug_mode: bool,
     relevant_content_types: Vec<ContentTypeId>,
 }
 
@@ -288,7 +286,6 @@ impl JavaScriptProcessor {
     pub fn new(config: ProcessorConfig) -> Self {
         Self {
             config,
-            debug_mode: false,
             relevant_content_types: vec![ContentTypeId::Html, ContentTypeId::Script],
         }
     }
@@ -460,10 +457,6 @@ impl ContentProcessor for JavaScriptProcessor {
 
     fn get_name(&self) -> &str {
         "JavaScriptProcessor"
-    }
-
-    fn set_debug_mode(&mut self, debug_mode: bool) {
-        self.debug_mode = debug_mode;
     }
 }
 

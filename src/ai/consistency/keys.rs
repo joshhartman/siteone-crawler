@@ -116,14 +116,10 @@ fn most_common<'a>(values: impl Iterator<Item = &'a str>) -> String {
         .unwrap_or_default()
 }
 
-/// Sort the labels for a grouping level, so that each level brings other neighbours into a chunk:
+/// The sort key of a label for a grouping level, so that each level brings other neighbours into a chunk:
 /// level 1 by the normalized subject (then attribute), level 2 by the bag of words of the subject
 /// (then attribute), level 3 by the attribute (then subject), level 4 and later by the example
 /// value (then subject). Ties are broken by the labels as written and the first occurrence.
-pub fn sort_for_level(items: &mut [LabelItem], level: usize) {
-    items.sort_by_cached_key(|item| level_key(item, level));
-}
-
 fn level_key(item: &LabelItem, level: usize) -> (String, String, String, String, usize) {
     let subject = normalize_label(&item.subject);
     let attribute = normalize_label(&item.attribute);
@@ -272,7 +268,7 @@ pub fn parse_groups(raw: &str, n_items: usize) -> Result<Vec<(Vec<usize>, String
 }
 
 /// Group the labels of one attribute bucket into keys. Level 1 sorts the labels
-/// (`sort_for_level`) and packs them into chunks (`pack_chunks`); `ask(level, chunk)` groups each
+/// (`level_key`) and packs them into chunks (`pack_chunks`); `ask(level, chunk)` groups each
 /// chunk of two or more labels (all chunks of a level run concurrently) and returns 1-based ids
 /// into the chunk with a name. The merged groups become the labels of the next level (a component
 /// shown with up to 3 other names of its subject as aliases), which runs whenever the previous
@@ -979,17 +975,17 @@ mod tests {
         items[1].example = "1".to_string();
         items[2].example = "5".to_string();
         let order = |items: &[LabelItem]| items.iter().map(|i| i.occurrence_ids[0]).collect::<Vec<_>>();
-        sort_for_level(&mut items, 1);
+        items.sort_by_cached_key(|item| level_key(item, 1));
         assert_eq!(order(&items), vec![2, 1, 0], "by subject");
-        sort_for_level(&mut items, 2);
+        items.sort_by_cached_key(|item| level_key(item, 2));
         assert_eq!(
             order(&items),
             vec![2, 0, 1],
             "by the bag of words of the subject, then attribute"
         );
-        sort_for_level(&mut items, 3);
+        items.sort_by_cached_key(|item| level_key(item, 3));
         assert_eq!(order(&items), vec![2, 0, 1], "by attribute, then subject");
-        sort_for_level(&mut items, 4);
+        items.sort_by_cached_key(|item| level_key(item, 4));
         assert_eq!(order(&items), vec![1, 2, 0], "by the example value");
     }
 }

@@ -4,7 +4,7 @@
 // Meaning-preserving matching of values an LLM quoted from a website against the crawler's
 // own copy of the text, shared by the AI pipelines that must never report a value the page does
 // not state:
-//   - `normalize_for_match` / `contains_normalized` / `find_token_bounded` check that a quote
+//   - `normalize_for_match` / `find_token_bounded` check that a quote
 //     and a value really occur in a block, with a map back to the original text;
 //   - `value_key` turns a value into a comparison key that never merges values of different
 //     meaning (`ValueKey::Exact`), and marks an equivalence it cannot be sure of as
@@ -84,13 +84,6 @@ pub fn normalize_for_match(s: &str) -> Normalized {
         }
     }
     Normalized { text, origins }
-}
-
-/// True when the normalized `needle` occurs in the normalized `hay` (see `normalize_for_match`).
-/// An empty needle is never contained, so an empty quote can never pass as evidence.
-pub fn contains_normalized(hay: &str, needle: &str) -> bool {
-    let needle = normalize_for_match(needle);
-    !needle.text.is_empty() && normalize_for_match(hay).text.contains(&needle.text)
 }
 
 /// Find `needle` in `hay` after normalization, as a whole token: the chars next to the match may
@@ -1725,7 +1718,7 @@ mod tests {
         matches!(k, ValueKey::Exact(_))
     }
 
-    // --- normalize_for_match / contains_normalized / find_token_bounded ---
+    // --- normalize_for_match / find_token_bounded ---
 
     #[test]
     fn normalization_lowercases_unifies_spaces_and_drops_emphasis() {
@@ -1749,17 +1742,6 @@ mod tests {
         let upper = "ŽLUŤOUČKÝ KŮŇ";
         let span = find_token_bounded(upper, "kůň").expect("found");
         assert_eq!(&upper[span.0..span.1], "KŮŇ");
-    }
-
-    #[test]
-    fn contains_normalized_ignores_case_spacing_and_emphasis() {
-        assert!(contains_normalized(
-            "Zákaznická linka: **800\u{a0}123\u{a0}456** (po–pá)",
-            "zákaznická linka: 800 123 456 (po-pá)"
-        ));
-        assert!(!contains_normalized("Zákaznická linka 800 123 456", "800 123 465"));
-        assert!(!contains_normalized("anything", ""));
-        assert!(!contains_normalized("anything", " \u{a0} "));
     }
 
     #[test]
@@ -2672,7 +2654,6 @@ mod tests {
             let _ = site_country(input, input);
             for other in &inputs {
                 let _ = find_token_bounded(input, other);
-                let _ = contains_normalized(input, other);
             }
             for start in 0..=input.len() + 1 {
                 for end in [0, start, start + 1, input.len(), input.len() + 3] {

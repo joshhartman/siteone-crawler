@@ -167,12 +167,4 @@ impl ManagerStats {
         super_table.set_data(data);
         super_table
     }
-
-    pub fn get_exec_times(&self) -> &HashMap<String, f64> {
-        &self.exec_times
-    }
-
-    pub fn get_exec_counts(&self) -> &HashMap<String, usize> {
-        &self.exec_counts
-    }
 }

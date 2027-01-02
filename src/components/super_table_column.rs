@@ -75,10 +75,6 @@ impl SuperTableColumn {
         }
     }
 
-    pub fn get_width_px(&self) -> i32 {
-        self.width * 8
-    }
-
     pub fn get_auto_width_by_data(&self, data: &[HashMap<String, String>]) -> usize {
         let mut max_width = self.name.chars().count();
 

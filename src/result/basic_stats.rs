@@ -38,35 +38,6 @@ pub struct BasicStats {
 }
 
 impl BasicStats {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        total_execution_time: f64,
-        total_urls: usize,
-        total_size: i64,
-        total_size_formatted: String,
-        total_requests_times: f64,
-        total_requests_times_avg: f64,
-        total_requests_times_min: f64,
-        total_requests_times_max: f64,
-        total_requests_times_p90: f64,
-        count_by_status: BTreeMap<i32, usize>,
-        count_by_content_type: BTreeMap<i32, usize>,
-    ) -> Self {
-        Self {
-            total_execution_time,
-            total_urls,
-            total_size,
-            total_size_formatted,
-            total_requests_times,
-            total_requests_times_avg,
-            total_requests_times_min,
-            total_requests_times_max,
-            total_requests_times_p90,
-            count_by_status,
-            count_by_content_type,
-        }
-    }
-
     pub fn from_visited_urls(visited_urls: &[&VisitedUrl], start_time: Instant) -> Self {
         let total_urls = visited_urls.len();
         let mut total_size: i64 = 0;

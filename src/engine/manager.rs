@@ -568,7 +568,6 @@ impl Manager {
             let initial_host = Some(self.options.get_initial_host(false));
             let mut file_exporter = FileExporter::new(
                 None,
-                None,
                 self.options.output_json_file.clone(),
                 self.options.output_text_file.clone(),
                 self.options.add_timestamp_to_output_file,
@@ -827,7 +826,7 @@ impl Manager {
         let html_report_content = if html_report_needed {
             match status.lock() {
                 Ok(st) => {
-                    let report = HtmlReport::new(&st, 5, options.html_report_options.as_deref());
+                    let report = HtmlReport::new(&st, options.html_report_options.as_deref());
                     Some(report.get_html())
                 }
                 _ => None,
@@ -939,7 +938,6 @@ impl Manager {
             let initial_host = Some(options.get_initial_host(false));
             let mut file_exporter = FileExporter::new(
                 options.output_html_report.clone(),
-                options.html_report_options.clone(),
                 None,
                 None,
                 options.add_timestamp_to_output_file,
@@ -1014,8 +1012,6 @@ impl Manager {
             hostname: crawler_info.hostname.clone(),
             final_user_agent: crawler_info.final_user_agent.clone(),
             url: options.url.clone(),
-            device: options.device.as_str().to_string(),
-            workers: options.workers as usize,
         };
 
         // Create MultiOutput with both TextOutput and JsonOutput when FileExporter is active.

@@ -80,10 +80,6 @@ impl OptionValue {
             _ => None,
         }
     }
-
-    pub fn is_none(&self) -> bool {
-        matches!(self, OptionValue::None)
-    }
 }
 
 #[derive(Debug, Clone)]

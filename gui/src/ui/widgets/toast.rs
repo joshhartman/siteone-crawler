@@ -63,10 +63,6 @@ impl Toasts {
         &self.items
     }
 
-    pub fn clear(&mut self) {
-        self.items.clear();
-    }
-
     /// Draws the toasts and drops the expired ones.
     pub fn show(&mut self, ctx: &egui::Context) {
         if self.items.is_empty() {

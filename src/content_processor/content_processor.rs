@@ -69,7 +69,4 @@ pub trait ContentProcessor: Send + Sync {
 
     /// Get the name of this processor (used for stats/logging)
     fn get_name(&self) -> &str;
-
-    /// Enable/disable debug mode
-    fn set_debug_mode(&mut self, debug_mode: bool);
 }

@@ -57,8 +57,6 @@ pub struct CandidateSet {
     pub total_html_pages: usize,
     pub total_eligible_before_masks: usize,
     pub excluded_by_mask: usize,
-    /// uq_id of the initial URL (homepage), if present.
-    pub init_uq: Option<String>,
 }
 
 /// Build the full ranked candidate set: the `select_pages` prefilter (eligible HTML 200 +
@@ -136,7 +134,6 @@ pub fn build_candidates(status: &Status, include: &[String], exclude: &[String])
         total_html_pages,
         total_eligible_before_masks,
         excluded_by_mask,
-        init_uq,
     }
 }
 

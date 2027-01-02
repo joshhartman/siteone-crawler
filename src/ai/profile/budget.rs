@@ -108,14 +108,14 @@ mod tests {
     fn hard_cap_bounds_large_base_on_small_context() {
         // Even a big base cannot exceed the prompt hard cap for a small window.
         let b = ContextBudget::new(30_000, 4_000);
-        assert!(b.chapter_material() <= b.scaled(100_000, 1));
+        assert_eq!(b.scaled(100_000, 1), 62_500);
     }
 
     #[test]
     fn large_context_scales_up_and_page_cap_grows() {
         let b = ContextBudget::new(400_000, 32_000);
         assert!(b.chapter_material() > 200 * 1024);
-        assert!(b.page_cap(20, 3) >= 20);
+        assert_eq!(b.page_cap(20, 3), 63);
     }
 
     #[test]

@@ -14,7 +14,6 @@ use crate::components::super_table_column::SuperTableColumn;
 use crate::engine::link_graph::{LinkReport, RowRef};
 use crate::extra_column::ExtraColumn;
 use crate::output::output::{BasicStats, CrawlerInfo, Output};
-use crate::output::output_type::OutputType;
 use crate::output::progress_reporter::ProgressReporter;
 use crate::scoring::ci_gate::CiGateResult;
 use crate::scoring::quality_score::QualityScores;
@@ -364,10 +363,6 @@ impl Output for JsonOutput {
         if let Some(Value::Object(tables)) = self.json.get_mut("tables") {
             tables.insert(LINKS_TABLE.to_string(), links_table(report));
         }
-    }
-
-    fn get_type(&self) -> OutputType {
-        OutputType::Json
     }
 
     fn end(&mut self) {

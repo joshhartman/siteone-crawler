@@ -9,7 +9,6 @@ use crate::components::super_table::SuperTable;
 use crate::engine::link_graph::LinkReport;
 use crate::extra_column::ExtraColumn;
 use crate::output::output::{BasicStats, Output};
-use crate::output::output_type::OutputType;
 use crate::scoring::ci_gate::CiGateResult;
 use crate::scoring::quality_score::QualityScores;
 
@@ -25,25 +24,6 @@ impl MultiOutput {
 
     pub fn add_output(&mut self, output: Box<dyn Output>) {
         self.outputs.push(output);
-    }
-
-    pub fn get_outputs(&self) -> &[Box<dyn Output>] {
-        &self.outputs
-    }
-
-    pub fn get_outputs_mut(&mut self) -> &mut [Box<dyn Output>] {
-        &mut self.outputs
-    }
-
-    pub fn get_output_by_type(&self, output_type: OutputType) -> Option<&dyn Output> {
-        self.outputs
-            .iter()
-            .find(|o| o.get_type() == output_type)
-            .map(|o| o.as_ref())
-    }
-
-    pub fn get_output_by_type_mut(&mut self, output_type: OutputType) -> Option<&mut Box<dyn Output>> {
-        self.outputs.iter_mut().find(|o| o.get_type() == output_type)
     }
 }
 
@@ -163,10 +143,6 @@ impl Output for MultiOutput {
         for output in &mut self.outputs {
             output.add_link_details(report);
         }
-    }
-
-    fn get_type(&self) -> OutputType {
-        OutputType::Multi
     }
 
     fn end(&mut self) {

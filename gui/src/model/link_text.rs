@@ -204,15 +204,6 @@ impl LinkTexts {
             PageTexts::Stylesheet | PageTexts::NotFetched { .. } => None,
         }
     }
-
-    /// `source` with the position of its reference to `target` (`…/style.css:1929`), else
-    /// `source` alone.
-    pub fn found_on_with_position(&self, target: &str, source: &str) -> String {
-        match self.position(target, source) {
-            Some(position) => format!("{source}{}", position.suffix()),
-            None => source.to_string(),
-        }
-    }
 }
 
 /// Whether a source "page" is a stylesheet (its path ends with `.css`): read as CSS when its
@@ -384,18 +375,16 @@ mod tests {
             TextLookup::NotInStylesheet
         );
         // Positions: per page, shown after the page's URL.
+        let suffix = |target: &str, source: &str| texts.position(target, source).map(|position| position.suffix());
         assert_eq!(
-            texts.found_on_with_position("https://dead.example", "https://site.example/a"),
-            "https://site.example/a:12"
+            suffix("https://dead.example", "https://site.example/a").as_deref(),
+            Some(":12")
         );
         assert_eq!(
-            texts.found_on_with_position("https://site.example/font.woff2", "https://site.example/new.css"),
-            "https://site.example/new.css:1:20345"
+            suffix("https://site.example/font.woff2", "https://site.example/new.css").as_deref(),
+            Some(":1:20345")
         );
-        assert_eq!(
-            texts.found_on_with_position("https://dead.example", "https://site.example/b"),
-            "https://site.example/b"
-        );
+        assert_eq!(suffix("https://dead.example", "https://site.example/b"), None);
         let first = texts
             .position("https://dead.example", "https://site.example/a")
             .expect("position");

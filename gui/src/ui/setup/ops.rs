@@ -38,9 +38,7 @@ pub fn perform(app: &mut App, action: Action, dialog: Option<Dialog<Action>>) {
             export_config_file(app, include_secrets);
         }
         Action::ResetAll => reset_all(app),
-        Action::ShowPage(_)
-        | Action::LocateCrawler
-        | Action::ClearCaches
+        Action::ClearCaches
         | Action::ForceQuit
         | Action::StopAndClose
         | Action::RunAgain(_)

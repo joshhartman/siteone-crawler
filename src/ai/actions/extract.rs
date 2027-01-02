@@ -230,7 +230,6 @@ mod tests {
         let fields = parse_fields_dsl("title:string, q:score").unwrap();
         // No JSON at all → Err (caller retries, then marks the page as an error; never fabricates).
         assert!(parse_and_coerce(&fields, "not json at all").is_err());
-        let _ = FieldType::Score;
     }
 
     #[test]

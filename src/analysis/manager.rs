@@ -186,16 +186,6 @@ impl AnalysisManager {
         }
     }
 
-    /// Get all analyzers
-    pub fn get_analyzers(&self) -> &[Box<dyn Analyzer>] {
-        &self.analyzers
-    }
-
-    /// Check if analyzer with given name is active
-    pub fn has_analyzer(&self, name: &str) -> bool {
-        self.analyzers.iter().any(|a| a.get_name() == name)
-    }
-
     /// Get extra columns from all analyzers that want to show results as columns.
     /// Returns columns in registration order (alphabetical).
     pub fn get_extra_columns(&self) -> Vec<crate::extra_column::ExtraColumn> {

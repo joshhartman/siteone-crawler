@@ -18,9 +18,6 @@ static DISALLOW_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)^Disallow:\s*(.*
 /// Regex for Allow directive
 static ALLOW_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)^Allow:\s*(.*)").unwrap());
 
-/// Regex for Sitemap directive
-static SITEMAP_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)^Sitemap:\s*(.*)").unwrap());
-
 /// Regex to strip comments
 static COMMENT_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"#.*").unwrap());
 
@@ -31,10 +28,6 @@ pub struct RobotsTxt {
     disallowed_paths: Vec<String>,
     /// Allowed paths (override disallows) for the relevant user agents
     allowed_paths: Vec<String>,
-    /// Sitemap URLs declared in robots.txt
-    sitemaps: Vec<String>,
-    /// Raw content of robots.txt
-    raw_content: String,
 }
 
 impl RobotsTxt {
@@ -42,7 +35,6 @@ impl RobotsTxt {
     pub fn parse(content: &str) -> Self {
         let mut disallowed_paths = Vec::new();
         let mut allowed_paths = Vec::new();
-        let mut sitemaps = Vec::new();
         let mut current_user_agent: Option<String> = None;
 
         for line in content.lines() {
@@ -77,23 +69,11 @@ impl RobotsTxt {
                     }
                 }
             }
-
-            // Sitemaps are always parsed regardless of user-agent section
-            if let Some(caps) = SITEMAP_RE.captures(line)
-                && let Some(m) = caps.get(1)
-            {
-                let sitemap_url = m.as_str().trim().to_string();
-                if !sitemap_url.is_empty() {
-                    sitemaps.push(sitemap_url);
-                }
-            }
         }
 
         Self {
             disallowed_paths,
             allowed_paths,
-            sitemaps,
-            raw_content: content.to_string(),
         }
     }
 
@@ -146,24 +126,9 @@ impl RobotsTxt {
         true
     }
 
-    /// Get sitemap URLs declared in robots.txt
-    pub fn get_sitemaps(&self) -> &[String] {
-        &self.sitemaps
-    }
-
     /// Get disallowed paths
     pub fn get_disallowed_paths(&self) -> &[String] {
         &self.disallowed_paths
-    }
-
-    /// Get allowed paths
-    pub fn get_allowed_paths(&self) -> &[String] {
-        &self.allowed_paths
-    }
-
-    /// Get raw robots.txt content
-    pub fn get_raw_content(&self) -> &str {
-        &self.raw_content
     }
 }
 
@@ -239,8 +204,6 @@ Sitemap: https://example.com/sitemap.xml
         let robots = RobotsTxt::parse(content);
         assert_eq!(robots.disallowed_paths.len(), 2);
         assert_eq!(robots.allowed_paths.len(), 1);
-        assert_eq!(robots.sitemaps.len(), 1);
-        assert_eq!(robots.sitemaps[0], "https://example.com/sitemap.xml");
     }
 
     #[test]
@@ -325,18 +288,5 @@ Disallow:
         let robots = RobotsTxt::parse(content);
         assert!(robots.disallowed_paths.is_empty());
         assert!(robots.is_allowed("/anything"));
-    }
-
-    #[test]
-    fn test_multiple_sitemaps() {
-        let content = r#"
-User-agent: *
-Disallow:
-
-Sitemap: https://example.com/sitemap1.xml
-Sitemap: https://example.com/sitemap2.xml
-"#;
-        let robots = RobotsTxt::parse(content);
-        assert_eq!(robots.sitemaps.len(), 2);
     }
 }

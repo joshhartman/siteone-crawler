@@ -327,6 +327,11 @@ fn skipped_by_reason(status: &Status) -> Value {
     })
 }
 
+/// The number of an `overall` cell ("NN%"); `None` for anything else.
+fn parse_pct(cell: &str) -> Option<i64> {
+    cell.trim().trim_end_matches('%').trim().parse().ok()
+}
+
 /// Compact summary of the per-page AI SEO scores (from the `ai-seo` table, if the seo action
 /// ran). Returns Null when there is no data. `overall` cells are stored as "NN%".
 fn ai_seo_scores(status: &Status) -> Value {
@@ -334,7 +339,6 @@ fn ai_seo_scores(status: &Status) -> Value {
     if rows.is_empty() {
         return Value::Null;
     }
-    let parse_pct = |s: &str| s.trim().trim_end_matches('%').trim().parse::<i64>().ok();
     let mut scored: Vec<(String, i64)> = rows
         .iter()
         .filter_map(|r| {
@@ -865,7 +869,6 @@ mod tests {
     fn ai_seo_overall_pct_parsing_is_strict() {
         // The `overall` cells are produced by us as "NN%"; the parser must read those and
         // reject anything else (so a malformed cell never poisons the average).
-        let parse_pct = |s: &str| s.trim().trim_end_matches('%').trim().parse::<i64>().ok();
         assert_eq!(parse_pct("65%"), Some(65));
         assert_eq!(parse_pct("  72%  "), Some(72));
         assert_eq!(parse_pct("n/a"), None);

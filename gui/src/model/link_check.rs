@@ -422,11 +422,6 @@ impl LinkResult {
             (_, None, None) => Failure::Other.label().to_string(),
         }
     }
-
-    /// Broken or refused: listed among the broken links.
-    pub fn is_flagged(&self) -> bool {
-        self.outcome != Outcome::Ok
-    }
 }
 
 /// Counts by outcome.

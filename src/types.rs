@@ -52,57 +52,6 @@ impl fmt::Display for DeviceType {
 }
 
 // ---------------------------------------------------------------------------
-// AssetType
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum AssetType {
-    Fonts,
-    Images,
-    Styles,
-    Scripts,
-    Files,
-}
-
-impl AssetType {
-    pub fn from_text(text: &str) -> Result<Self, CrawlerError> {
-        match text.trim().to_lowercase().as_str() {
-            "fonts" => Ok(AssetType::Fonts),
-            "images" => Ok(AssetType::Images),
-            "styles" => Ok(AssetType::Styles),
-            "scripts" => Ok(AssetType::Scripts),
-            "files" => Ok(AssetType::Files),
-            other => Err(CrawlerError::Config(format!(
-                "Unknown asset type '{}'. Supported values are: {}",
-                other,
-                Self::available_text_types().join(", ")
-            ))),
-        }
-    }
-
-    pub fn available_text_types() -> Vec<&'static str> {
-        vec!["fonts", "images", "styles", "scripts", "files"]
-    }
-
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            AssetType::Fonts => "fonts",
-            AssetType::Images => "images",
-            AssetType::Styles => "styles",
-            AssetType::Scripts => "scripts",
-            AssetType::Files => "files",
-        }
-    }
-}
-
-impl fmt::Display for AssetType {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-// ---------------------------------------------------------------------------
 // ContentTypeId
 // ---------------------------------------------------------------------------
 
@@ -184,18 +133,6 @@ pub enum SkippedReason {
 }
 
 impl SkippedReason {
-    pub fn from_i32(value: i32) -> Option<Self> {
-        match value {
-            1 => Some(SkippedReason::NotAllowedHost),
-            2 => Some(SkippedReason::RobotsTxt),
-            3 => Some(SkippedReason::ExceedsMaxDepth),
-            4 => Some(SkippedReason::MistypedScheme),
-            5 => Some(SkippedReason::Excluded),
-            6 => Some(SkippedReason::MaxUrls),
-            _ => None,
-        }
-    }
-
     pub fn description(&self) -> &'static str {
         match self {
             SkippedReason::NotAllowedHost => "Not allowed host",

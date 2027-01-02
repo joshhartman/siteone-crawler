@@ -265,10 +265,11 @@ mod tests {
 
     #[test]
     fn overlapping_edits_first_wins() {
-        let (_out, r) = apply(
+        let (out, r) = apply(
             "alpha beta gamma delta",
             &[edit("alpha beta gamma", "X"), edit("beta gamma delta", "Y")],
         );
+        assert_eq!(out, "X delta");
         assert_eq!(r.applied, 1);
         assert_eq!(r.skipped_overlap, 1);
     }

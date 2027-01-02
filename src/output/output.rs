@@ -7,7 +7,6 @@ use crate::components::summary::summary::Summary;
 use crate::components::super_table::SuperTable;
 use crate::engine::link_graph::LinkReport;
 use crate::extra_column::ExtraColumn;
-use crate::output::output_type::OutputType;
 use crate::scoring::ci_gate::CiGateResult;
 use crate::scoring::quality_score::{Deduction, QualityScores};
 
@@ -82,9 +81,6 @@ pub trait Output: Send + Sync {
     /// Add the final summary with status items.
     fn add_summary(&mut self, summary: &mut Summary);
 
-    /// Get the output type enum variant.
-    fn get_type(&self) -> OutputType;
-
     /// Finalize and flush the output.
     fn end(&mut self);
 
@@ -156,8 +152,4 @@ pub struct CrawlerInfo {
     // Used by TextOutput for the banner (not serialized to JSON)
     #[serde(skip)]
     pub url: String,
-    #[serde(skip)]
-    pub device: String,
-    #[serde(skip)]
-    pub workers: usize,
 }

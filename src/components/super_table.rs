@@ -522,10 +522,6 @@ impl SuperTable {
         }))
     }
 
-    pub fn is_position_before_url_table(&self) -> bool {
-        self.position_before_url_table
-    }
-
     pub fn get_data(&self) -> &[HashMap<String, String>] {
         &self.data
     }
@@ -543,41 +539,13 @@ impl SuperTable {
         self.initial_url = url;
     }
 
-    pub fn set_visibility_in_html(&mut self, visible: bool) {
-        self.visible_in_html = visible;
-    }
-
     pub fn set_visibility_in_console(&mut self, visible: bool, rows_limit: Option<usize>) {
         self.visible_in_console = visible;
         self.visible_in_console_rows_limit = rows_limit;
     }
 
-    pub fn set_visibility_in_json(&mut self, visible: bool) {
-        self.visible_in_json = visible;
-    }
-
-    pub fn is_visible_in_html(&self) -> bool {
-        self.visible_in_html
-    }
-
-    pub fn is_visible_in_console(&self) -> bool {
-        self.visible_in_console
-    }
-
-    pub fn is_visible_in_json(&self) -> bool {
-        self.visible_in_json
-    }
-
-    pub fn disable_fulltext(&mut self) {
-        self.fulltext_enabled = false;
-    }
-
     pub fn set_show_only_columns_with_values(&mut self, show_only: bool) {
         self.show_only_columns_with_values = show_only;
-    }
-
-    pub fn get_columns(&self) -> &[SuperTableColumn] {
-        &self.columns
     }
 
     pub fn set_hard_rows_limit(limit: usize) {

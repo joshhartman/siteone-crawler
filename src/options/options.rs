@@ -34,10 +34,6 @@ impl Options {
         self.groups.get(apl_code)
     }
 
-    pub fn get_group_mut(&mut self, apl_code: &str) -> Option<&mut OptionGroup> {
-        self.groups.get_mut(apl_code)
-    }
-
     /// Check if a specific option was explicitly provided on the command line
     /// (as opposed to using its default value). `property` is the camelCase property name.
     pub fn is_explicitly_set(&self, property: &str) -> bool {

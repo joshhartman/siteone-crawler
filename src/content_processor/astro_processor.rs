@@ -30,9 +30,7 @@ static RE_MODULE_SCRIPT_SRC_SECOND: Lazy<Regex> =
 static RE_IMPORT_STATEMENT: Lazy<Regex> = Lazy::new(|| Regex::new(r#"(?i)import\s*["']([^"']+)["']\s*;?"#).unwrap());
 
 pub struct AstroProcessor {
-    #[allow(dead_code)]
     config: ProcessorConfig,
-    debug_mode: bool,
     relevant_content_types: Vec<ContentTypeId>,
 }
 
@@ -40,7 +38,6 @@ impl AstroProcessor {
     pub fn new(config: ProcessorConfig) -> Self {
         Self {
             config,
-            debug_mode: false,
             relevant_content_types: vec![ContentTypeId::Html, ContentTypeId::Script],
         }
     }
@@ -236,10 +233,6 @@ impl ContentProcessor for AstroProcessor {
 
     fn get_name(&self) -> &str {
         "AstroProcessor"
-    }
-
-    fn set_debug_mode(&mut self, debug_mode: bool) {
-        self.debug_mode = debug_mode;
     }
 }
 

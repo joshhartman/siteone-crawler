@@ -44,9 +44,7 @@ static RE_NEXT_QUERY_PARAMS: Lazy<Regex> =
 static RE_DPL_QUERY: Lazy<Regex> = Lazy::new(|| Regex::new(r#"(?i)\?dpl=[^"' ]+"#).unwrap());
 
 pub struct NextJsProcessor {
-    #[allow(dead_code)]
     config: ProcessorConfig,
-    debug_mode: bool,
     relevant_content_types: Vec<ContentTypeId>,
 }
 
@@ -54,7 +52,6 @@ impl NextJsProcessor {
     pub fn new(config: ProcessorConfig) -> Self {
         Self {
             config,
-            debug_mode: false,
             relevant_content_types: vec![ContentTypeId::Html, ContentTypeId::Script, ContentTypeId::Stylesheet],
         }
     }
@@ -230,10 +227,6 @@ impl ContentProcessor for NextJsProcessor {
 
     fn get_name(&self) -> &str {
         "NextJsProcessor"
-    }
-
-    fn set_debug_mode(&mut self, debug_mode: bool) {
-        self.debug_mode = debug_mode;
     }
 }
 

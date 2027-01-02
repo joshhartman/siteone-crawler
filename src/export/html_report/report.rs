@@ -186,13 +186,11 @@ fn get_section_name_by_apl_code(apl_code: &str) -> Option<&'static str> {
 /// HTML Report generator
 pub struct HtmlReport<'a> {
     status: &'a Status,
-    #[allow(dead_code)]
-    max_example_urls: usize,
     allowed_sections: Option<Vec<String>>,
 }
 
 impl<'a> HtmlReport<'a> {
-    pub fn new(status: &'a Status, max_example_urls: usize, html_report_options: Option<&str>) -> Self {
+    pub fn new(status: &'a Status, html_report_options: Option<&str>) -> Self {
         let allowed_sections = html_report_options.filter(|s| !s.is_empty()).map(|opts| {
             opts.split(',')
                 .map(|s| s.trim().to_string())
@@ -202,7 +200,6 @@ impl<'a> HtmlReport<'a> {
 
         Self {
             status,
-            max_example_urls,
             allowed_sections,
         }
     }
@@ -2759,7 +2756,7 @@ mod paged_report_tests {
     #[test]
     fn visited_urls_up_to_the_threshold_stay_classic() {
         let status = status_with(paged::PAGED_THRESHOLD, 0);
-        let tab = HtmlReport::new(&status, 5, None).get_visited_urls_tab();
+        let tab = HtmlReport::new(&status, None).get_visited_urls_tab();
         assert!(!tab.tab_content.contains("visited-urls_data"));
         assert!(tab.tab_content.contains("table-sortable"), "classic SuperTable markup");
     }
@@ -2767,7 +2764,7 @@ mod paged_report_tests {
     #[test]
     fn visited_urls_above_the_threshold_are_paged() {
         let status = status_with(paged::PAGED_THRESHOLD + 1, 0);
-        let tab = HtmlReport::new(&status, 5, None).get_visited_urls_tab();
+        let tab = HtmlReport::new(&status, None).get_visited_urls_tab();
         let html = &tab.tab_content;
         assert!(html.starts_with("<h2>Visited URLs</h2>"));
         assert!(html.contains("data-total=\"1001\""));
@@ -2789,7 +2786,7 @@ mod paged_report_tests {
     #[test]
     fn image_gallery_switches_to_paged_mode_above_the_threshold() {
         let status = status_with(1, paged::PAGED_THRESHOLD);
-        let tab = HtmlReport::new(&status, 5, None)
+        let tab = HtmlReport::new(&status, None)
             .get_image_gallery_tab()
             .expect("gallery tab");
         assert!(tab.tab_content.contains("id=\"image-gallery\""));
@@ -2797,7 +2794,7 @@ mod paged_report_tests {
         assert!(!tab.tab_content.contains("image-gallery_data"));
 
         let status = status_with(1, paged::PAGED_THRESHOLD + 1);
-        let tab = HtmlReport::new(&status, 5, None)
+        let tab = HtmlReport::new(&status, None)
             .get_image_gallery_tab()
             .expect("gallery tab");
         let html = &tab.tab_content;

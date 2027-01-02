@@ -379,8 +379,6 @@ pub enum Action {
     ExportConfigFile,
     ResetAll,
     ClearCaches,
-    LocateCrawler,
-    ShowPage(Page),
     /// Kills the running crawler (after the Force quit confirmation).
     ForceQuit,
     /// Kills the running crawler, records the run as aborted and closes the window.
@@ -748,8 +746,6 @@ impl App {
     /// Performs a dialog action; `dialog` is the dialog it was chosen in (for its input).
     pub fn perform(&mut self, action: Action, dialog: Option<Dialog<Action>>) {
         match action {
-            Action::ShowPage(page) => self.page = page,
-            Action::LocateCrawler => self.locate_crawler(),
             Action::ClearCaches => settings_page::clear_caches(self),
             Action::ForceQuit => self.force_quit(),
             Action::StopAndClose => self.stop_and_close(),

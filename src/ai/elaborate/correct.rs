@@ -122,22 +122,6 @@ pub fn apply_edits(text: &str, edits: &[Edit]) -> (String, CorrectionReport) {
     (out, report)
 }
 
-/// Whether the support-vs-source check fits one call or must be split per section.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CorrectionMode {
-    Combined,
-    SplitTyposPlusSectionedSupport,
-}
-
-/// Source material + the elaborate must both fit one window for a combined pass.
-pub fn plan_correction(material_kb: usize, elaborate_kb: usize) -> CorrectionMode {
-    if material_kb + elaborate_kb <= 120 {
-        CorrectionMode::Combined
-    } else {
-        CorrectionMode::SplitTyposPlusSectionedSupport
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -187,7 +171,8 @@ mod tests {
     fn overlapping_edits_first_wins() {
         let text = "alpha beta gamma delta";
         let edits = vec![edit("alpha beta gamma", "X"), edit("beta gamma delta", "Y")];
-        let (_out, r) = apply_edits(text, &edits);
+        let (out, r) = apply_edits(text, &edits);
+        assert_eq!(out, "X delta");
         assert_eq!(r.applied, 1);
         assert_eq!(r.skipped_overlap, 1);
     }
@@ -226,11 +211,5 @@ mod tests {
         let edits = parse_edits(dirty).unwrap();
         assert_eq!(edits.len(), 1); // "kratke" (<12) dropped
         assert_eq!(edits[0].to, "y");
-    }
-
-    #[test]
-    fn plan_correction_thresholds() {
-        assert_eq!(plan_correction(40, 40), CorrectionMode::Combined);
-        assert_eq!(plan_correction(120, 40), CorrectionMode::SplitTyposPlusSectionedSupport);
     }
 }

@@ -384,13 +384,6 @@ impl Status {
         self.summary.lock().map(|s| s.clone()).unwrap_or_default()
     }
 
-    pub fn with_summary<F, R>(&self, f: F) -> Option<R>
-    where
-        F: FnOnce(&mut Summary) -> R,
-    {
-        self.summary.lock().ok().map(|mut s| f(&mut s))
-    }
-
     /// Get stored body as raw bytes (preserves binary data for images, fonts, etc.)
     pub fn get_url_body(&self, uq_id: &str) -> Option<Vec<u8>> {
         if !self.store_content {
@@ -421,13 +414,6 @@ impl Status {
             .unwrap_or_default()
     }
 
-    pub fn with_visited_urls<F, R>(&self, f: F) -> Option<R>
-    where
-        F: FnOnce(&IndexMap<String, VisitedUrl>) -> R,
-    {
-        self.visited_urls.lock().ok().map(|urls| f(&urls))
-    }
-
     pub fn get_crawler_info(&self) -> Info {
         self.crawler_info.read().map(|info| info.clone()).unwrap_or_else(|_| {
             Info::new(
@@ -440,10 +426,6 @@ impl Status {
                 String::new(),
             )
         })
-    }
-
-    pub fn get_storage(&self) -> &dyn Storage {
-        self.storage.as_ref()
     }
 
     pub fn set_final_user_agent(&self, value: &str) {
@@ -489,13 +471,6 @@ impl Status {
         }
     }
 
-    pub fn with_super_tables_at_beginning<F, R>(&self, f: F) -> Option<R>
-    where
-        F: FnOnce(&[SuperTable]) -> R,
-    {
-        self.super_tables_at_beginning.lock().ok().map(|tables| f(&tables))
-    }
-
     /// Collect the data rows of all stored super tables matching `apl_code` (from both the
     /// beginning and end groups). Used by the AI report-summary extractor.
     pub fn get_super_table_rows(&self, apl_code: &str) -> Vec<std::collections::HashMap<String, String>> {
@@ -524,13 +499,6 @@ impl Status {
             .map(|mut tables| f(&mut tables))
     }
 
-    pub fn with_super_tables_at_end<F, R>(&self, f: F) -> Option<R>
-    where
-        F: FnOnce(&[SuperTable]) -> R,
-    {
-        self.super_tables_at_end.lock().ok().map(|tables| f(&tables))
-    }
-
     pub fn with_super_tables_at_end_mut<F, R>(&self, f: F) -> Option<R>
     where
         F: FnOnce(&mut [SuperTable]) -> R,
@@ -551,25 +519,6 @@ impl Status {
             );
             table.set_initial_url(Some(info.initial_url.clone()));
         }
-    }
-
-    pub fn get_super_table_by_apl_code(&self, apl_code: &str) -> bool {
-        let found_beginning = self
-            .super_tables_at_beginning
-            .lock()
-            .ok()
-            .map(|tables| tables.iter().any(|t| t.apl_code == apl_code))
-            .unwrap_or(false);
-
-        if found_beginning {
-            return true;
-        }
-
-        self.super_tables_at_end
-            .lock()
-            .ok()
-            .map(|tables| tables.iter().any(|t| t.apl_code == apl_code))
-            .unwrap_or(false)
     }
 
     pub fn get_url_by_uq_id(&self, uq_id: &str) -> Option<String> {
@@ -602,14 +551,6 @@ impl Status {
         }
     }
 
-    pub fn get_url_analysis_results(&self, visited_url_uq_id: &str) -> Vec<UrlAnalysisResultEntry> {
-        self.visited_url_to_analysis_result
-            .lock()
-            .ok()
-            .and_then(|map| map.get(visited_url_uq_id).cloned())
-            .unwrap_or_default()
-    }
-
     pub fn add_skipped_url(&mut self, url: String, reason: SkippedReason, source_uq_id: String, source_attr: i32) {
         if let Ok(mut skipped) = self.skipped_urls.lock() {
             skipped.push(SkippedUrlEntry {
@@ -623,21 +564,6 @@ impl Status {
 
     pub fn get_skipped_urls(&self) -> Vec<SkippedUrlEntry> {
         self.skipped_urls.lock().ok().map(|v| v.clone()).unwrap_or_default()
-    }
-
-    pub fn get_details_by_analysis_name_and_severity(&self, analysis_name: &str, severity: &str) -> Vec<String> {
-        let mut result = Vec::new();
-        if let Ok(map) = self.visited_url_to_analysis_result.lock() {
-            for entries in map.values() {
-                for entry in entries {
-                    let details = entry
-                        .result
-                        .get_details_of_severity_and_analysis_name(severity, analysis_name);
-                    result.extend(details);
-                }
-            }
-        }
-        result
     }
 
     pub fn get_visited_url_to_analysis_result(&self) -> HashMap<String, Vec<UrlAnalysisResultEntry>> {

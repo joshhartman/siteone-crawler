@@ -50,15 +50,6 @@ pub enum SortKey {
     Title,
 }
 
-/// The status classes of the filter toggles, in display order.
-pub const CLASSES: [StatusClass; 5] = [
-    StatusClass::Success,
-    StatusClass::Redirect,
-    StatusClass::ClientError,
-    StatusClass::ServerError,
-    StatusClass::Error,
-];
-
 fn class_slot(class: StatusClass) -> usize {
     match class {
         StatusClass::Success => 0,
@@ -72,7 +63,7 @@ fn class_slot(class: StatusClass) -> usize {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UrlFilter {
     pub text: String,
-    /// Shown status classes, by [`CLASSES`] position.
+    /// Shown status classes, by [`class_slot`].
     pub classes: [bool; 5],
     pub kind: Option<ContentKind>,
 }

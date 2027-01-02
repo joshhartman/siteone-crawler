@@ -24,9 +24,6 @@ static IMAGE_PATH_RE: Lazy<Regex> =
 static IMAGE_QUERY_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)(png|gif|jpg|jpeg|ico|webp|avif|tif|bmp|svg|crop|size|landscape)").unwrap());
 
-/// Regex for detecting font extensions
-static FONT_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)\.(eot|ttf|woff2|woff|otf)").unwrap());
-
 /// Regex for 2nd level domain extraction
 static DOMAIN_2ND_LEVEL_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)([a-z0-9\-]+\.[a-z][a-z0-9]{0,10})$").unwrap());
 
@@ -215,19 +212,9 @@ impl ParsedUrl {
         has_image_extension || is_dynamic_image
     }
 
-    /// Is font file?
-    pub fn is_font(&self) -> bool {
-        FONT_RE.is_match(&self.path)
-    }
-
     /// Is CSS file?
     pub fn is_css(&self) -> bool {
         self.extension.as_deref() == Some("css") || self.url.to_lowercase().contains("fonts.googleapis.com/css")
-    }
-
-    /// Is Origin header required for this resource?
-    pub fn is_origin_required(&self) -> bool {
-        self.is_font()
     }
 
     /// Estimate file extension from URL
@@ -301,15 +288,6 @@ impl ParsedUrl {
     pub fn set_fragment(&mut self, fragment: Option<String>) {
         self.fragment = fragment;
         self.clear_cache();
-    }
-
-    pub fn set_extension(&mut self, extension: Option<String>) {
-        self.extension = extension;
-        self.clear_cache();
-    }
-
-    pub fn set_debug(&mut self, debug: bool) {
-        self.debug = debug;
     }
 
     /// URL is only a fragment reference (#something)
@@ -451,14 +429,6 @@ impl ParsedUrl {
 
     pub fn is_https(&self) -> bool {
         self.scheme.as_deref() == Some("https")
-    }
-
-    /// Extract 2nd-level domain from a host string (e.g., "www.example.com" -> "example.com")
-    pub fn extract_2nd_level_domain(host: &str) -> Option<String> {
-        DOMAIN_2ND_LEVEL_RE
-            .captures(host)
-            .and_then(|c| c.get(1))
-            .map(|m| m.as_str().to_string())
     }
 
     /// Whether credentials configured for the crawl (`--http-auth`, `--header`) may go to `host`:

@@ -47,11 +47,6 @@ impl ContentProcessorManager {
         }
     }
 
-    /// Get references to all registered processors
-    pub fn get_processors(&self) -> &[Box<dyn ContentProcessor>] {
-        &self.processors
-    }
-
     /// Find URLs in content using all relevant processors.
     /// Returns a Vec of FoundUrls from each processor that found something.
     pub fn find_urls(&mut self, content: &str, content_type: ContentTypeId, url: &ParsedUrl) -> Vec<FoundUrls> {

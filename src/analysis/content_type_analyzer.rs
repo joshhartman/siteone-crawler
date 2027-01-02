@@ -43,7 +43,6 @@ impl ContentTypeAnalyzer {
             stats.insert(
                 key,
                 ContentTypeStat {
-                    content_type_id: *ct_id,
                     content_type: ct_id.name().to_string(),
                     count: 0,
                     total_size: 0,
@@ -256,8 +255,6 @@ impl Analyzer for ContentTypeAnalyzer {
 }
 
 struct ContentTypeStat {
-    #[allow(dead_code)]
-    content_type_id: ContentTypeId,
     content_type: String,
     count: usize,
     total_size: i64,

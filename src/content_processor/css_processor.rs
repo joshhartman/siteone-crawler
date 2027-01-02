@@ -239,7 +239,6 @@ fn offline_urls(text: &str, is_css: bool, is_stored_file: impl Fn(&str) -> bool)
 
 pub struct CssProcessor {
     config: ProcessorConfig,
-    debug_mode: bool,
     relevant_content_types: Vec<ContentTypeId>,
 }
 
@@ -247,7 +246,6 @@ impl CssProcessor {
     pub fn new(config: ProcessorConfig) -> Self {
         Self {
             config,
-            debug_mode: false,
             relevant_content_types: vec![ContentTypeId::Html, ContentTypeId::Stylesheet],
         }
     }
@@ -512,10 +510,6 @@ impl ContentProcessor for CssProcessor {
 
     fn get_name(&self) -> &str {
         "CssProcessor"
-    }
-
-    fn set_debug_mode(&mut self, debug_mode: bool) {
-        self.debug_mode = debug_mode;
     }
 }
 

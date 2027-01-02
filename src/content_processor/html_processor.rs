@@ -337,7 +337,6 @@ static RE_HTML_COMMENT: Lazy<Regex> = Lazy::new(|| Regex::new(r"<!--[\s\S]*?-->"
 
 pub struct HtmlProcessor {
     config: ProcessorConfig,
-    debug_mode: bool,
     relevant_content_types: Vec<ContentTypeId>,
 }
 
@@ -345,7 +344,6 @@ impl HtmlProcessor {
     pub fn new(config: ProcessorConfig) -> Self {
         Self {
             config,
-            debug_mode: false,
             relevant_content_types: vec![ContentTypeId::Html, ContentTypeId::Redirect],
         }
     }
@@ -1249,10 +1247,6 @@ impl ContentProcessor for HtmlProcessor {
 
     fn get_name(&self) -> &str {
         "HtmlProcessor"
-    }
-
-    fn set_debug_mode(&mut self, debug_mode: bool) {
-        self.debug_mode = debug_mode;
     }
 }
 

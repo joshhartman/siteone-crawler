@@ -228,7 +228,6 @@ fn a_configuration_error_exits_101_with_the_cli_message_and_no_events() {
     let message = state.console_error().expect("the CLI's ERROR: message");
     assert!(message.contains("--workers"), "{message}");
     assert_eq!(state.outcome(), RunOutcome::ConfigError { message: Some(message) });
-    assert!(!state.outcome().is_recorded());
     let events_file = std::fs::read(&plan.events_file).unwrap_or_default();
     assert!(events_file.is_empty(), "no events are written");
 }

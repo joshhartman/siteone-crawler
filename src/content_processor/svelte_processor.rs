@@ -17,15 +17,11 @@ static RE_SVELTE_TAG: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)<svelte:[^>]+>
 pub struct SvelteProcessor {
     #[allow(dead_code)]
     config: ProcessorConfig,
-    debug_mode: bool,
 }
 
 impl SvelteProcessor {
     pub fn new(config: ProcessorConfig) -> Self {
-        Self {
-            config,
-            debug_mode: false,
-        }
+        Self { config }
     }
 }
 
@@ -64,10 +60,6 @@ impl ContentProcessor for SvelteProcessor {
 
     fn get_name(&self) -> &str {
         "SvelteProcessor"
-    }
-
-    fn set_debug_mode(&mut self, debug_mode: bool) {
-        self.debug_mode = debug_mode;
     }
 }
 

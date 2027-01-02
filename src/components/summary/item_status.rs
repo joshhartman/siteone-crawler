@@ -30,20 +30,6 @@ impl ItemStatus {
         }
     }
 
-    pub fn from_text(text: &str) -> Result<Self, CrawlerError> {
-        match text.to_uppercase().as_str() {
-            "OK" => Ok(ItemStatus::Ok),
-            "NOTICE" => Ok(ItemStatus::Notice),
-            "WARNING" => Ok(ItemStatus::Warning),
-            "CRITICAL" => Ok(ItemStatus::Critical),
-            "INFO" => Ok(ItemStatus::Info),
-            _ => Err(CrawlerError::Parse(format!(
-                "ItemStatus::from_text: Unknown status '{}'",
-                text
-            ))),
-        }
-    }
-
     pub fn sort_order(&self) -> i32 {
         match self {
             ItemStatus::Critical => 1,

@@ -430,8 +430,10 @@ mod tests {
     #[test]
     fn test_remove_links_and_images() {
         let aggregator = MarkdownSiteAggregator::new("");
-        let input = "Some text ![image](img.jpg) and [link](url)";
+        let input = "Some text ![image](img.jpg) and [link](url)\n- [item](url)\nend[](url)";
         let result = aggregator.remove_links_and_images(input);
-        assert!(!result.contains("![image]"));
+        assert!(result.contains("Some text  and [link](url)"), "{result}");
+        assert!(!result.contains("item"), "{result}");
+        assert!(result.ends_with("end"), "{result}");
     }
 }

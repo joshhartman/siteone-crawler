@@ -16,8 +16,6 @@ use crate::utils;
 pub struct FileExporter {
     /// Path for HTML report output (--output-html-report)
     pub output_html_report: Option<String>,
-    /// Comma-separated list of sections for HTML report (--html-report-options)
-    pub html_report_options: Option<String>,
     /// Path for JSON output (--output-json-file)
     pub output_json_file: Option<String>,
     /// Path for text output (--output-text-file)
@@ -39,7 +37,6 @@ pub struct FileExporter {
 impl FileExporter {
     pub fn new(
         output_html_report: Option<String>,
-        html_report_options: Option<String>,
         output_json_file: Option<String>,
         output_text_file: Option<String>,
         add_timestamp_to_output_file: bool,
@@ -48,7 +45,6 @@ impl FileExporter {
     ) -> Self {
         Self {
             output_html_report,
-            html_report_options,
             output_json_file,
             output_text_file,
             add_timestamp_to_output_file,

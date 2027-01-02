@@ -221,11 +221,6 @@ impl RunOutcome {
             Self::Aborted => "Aborted",
         }
     }
-
-    /// Whether the run is kept in History (GUI-SPEC §4.5): all but configuration errors.
-    pub fn is_recorded(&self) -> bool {
-        !matches!(self, Self::ConfigError { .. })
-    }
 }
 
 /// Counts per status class.
@@ -791,7 +786,6 @@ mod tests {
                 message: Some("Option --workers (x) must be positive integer".to_string())
             }
         );
-        assert!(!config_error.outcome().is_recorded());
 
         let mut crashed = RunState::new();
         crashed.apply(url(1, 200, "HTML", 1, 1), now);

@@ -197,28 +197,6 @@ impl ReportCell {
             ReportCell::Null => Value::Null,
         }
     }
-
-    /// Flat display string (for the HTML table / CSV).
-    pub fn to_display(&self) -> String {
-        match self {
-            ReportCell::Str(s) => s.clone(),
-            ReportCell::Num(n) => {
-                if n.fract() == 0.0 && n.abs() < 1e15 {
-                    format!("{}", *n as i64)
-                } else {
-                    format!("{}", n)
-                }
-            }
-            ReportCell::Bool(b) => (if *b { "true" } else { "false" }).to_string(),
-            ReportCell::List(v) => v.join(", "),
-            ReportCell::Findings(f) => f
-                .iter()
-                .map(|x| format!("[{}] {}: {}", x.severity, x.rule, x.recommendation))
-                .collect::<Vec<_>>()
-                .join(" | "),
-            ReportCell::Null => String::new(),
-        }
-    }
 }
 
 /// One analyzed page.

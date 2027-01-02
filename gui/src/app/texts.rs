@@ -71,11 +71,6 @@ impl App {
         found
     }
 
-    /// Whether source pages of the run in `run_dir` are being fetched.
-    pub fn texts_pending(&self, run_dir: &Path) -> bool {
-        self.text_job.as_ref().is_some_and(|job| job.run_dir == run_dir)
-    }
-
     /// Starts a fetch when a shown run has source pages that were not handled: the current run's
     /// 404 sources once its result is loaded, and the external links' sources of a run whose
     /// external links were checked.

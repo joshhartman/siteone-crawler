@@ -87,10 +87,6 @@ impl UrlAnalysisResult {
             .or_insert(0) += 1;
     }
 
-    pub fn get_stats_per_analysis(&self) -> &HashMap<String, HashMap<String, usize>> {
-        &self.stats_per_analysis
-    }
-
     pub fn get_ok(&self) -> &[String] {
         &self.ok
     }
@@ -107,10 +103,6 @@ impl UrlAnalysisResult {
         &self.critical
     }
 
-    pub fn get_ok_details(&self) -> &HashMap<String, Vec<String>> {
-        &self.ok_details
-    }
-
     pub fn get_notice_details(&self) -> &HashMap<String, Vec<String>> {
         &self.notice_details
     }
@@ -121,44 +113,6 @@ impl UrlAnalysisResult {
 
     pub fn get_critical_details(&self) -> &HashMap<String, Vec<String>> {
         &self.critical_details
-    }
-
-    pub fn get_all_count(&self) -> usize {
-        self.ok.len() + self.notice.len() + self.warning.len() + self.critical.len()
-    }
-
-    pub fn get_details_of_severity_and_analysis_name(&self, severity: &str, analysis_name: &str) -> Vec<String> {
-        match severity {
-            "ok" => self.ok_details.get(analysis_name).cloned().unwrap_or_default(),
-            "notice" => self.notice_details.get(analysis_name).cloned().unwrap_or_default(),
-            "warning" => self.warning_details.get(analysis_name).cloned().unwrap_or_default(),
-            "critical" => self.critical_details.get(analysis_name).cloned().unwrap_or_default(),
-            _ => Vec::new(),
-        }
-    }
-
-    pub fn to_icon_string(&self) -> String {
-        let mut result = String::new();
-
-        let count_critical = self.critical.len();
-        let count_warning = self.warning.len();
-        let count_notice = self.notice.len();
-        let count_ok = self.ok.len();
-
-        if count_critical > 0 {
-            result.push_str(&format!("{}\u{26d4} ", count_critical));
-        }
-        if count_warning > 0 {
-            result.push_str(&format!("{}\u{26a0} ", count_warning));
-        }
-        if count_notice > 0 {
-            result.push_str(&format!("{}\u{2139}\u{fe0f} ", count_notice));
-        }
-        if count_ok > 0 {
-            result.push_str(&format!("{}\u{2705} ", count_ok));
-        }
-
-        result.trim().to_string()
     }
 
     pub fn to_colorized_string(&self, strip_whitespaces: bool) -> String {
@@ -192,56 +146,6 @@ impl UrlAnalysisResult {
         } else {
             trimmed
         }
-    }
-
-    pub fn to_not_colorized_string(&self, strip_whitespaces: bool) -> String {
-        let mut result = String::new();
-
-        let count_critical = self.critical.len();
-        let count_warning = self.warning.len();
-        let count_notice = self.notice.len();
-        let count_ok = self.ok.len();
-
-        if count_critical > 0 {
-            result.push_str(&format!("{} / ", count_critical));
-        }
-        if count_warning > 0 {
-            result.push_str(&format!("{} / ", count_warning));
-        }
-        if count_notice > 0 {
-            result.push_str(&format!("{} / ", count_notice));
-        }
-        if count_ok > 0 {
-            result.push_str(&format!("{} / ", count_ok));
-        }
-
-        let trimmed = result.trim_end_matches(" / ").to_string();
-        if strip_whitespaces {
-            trimmed.replace(' ', "")
-        } else {
-            trimmed
-        }
-    }
-
-    pub fn get_all_details_for_analysis(&self, analysis_name: &str) -> HashMap<String, Vec<String>> {
-        let mut result = HashMap::new();
-        result.insert(
-            "ok".to_string(),
-            self.ok_details.get(analysis_name).cloned().unwrap_or_default(),
-        );
-        result.insert(
-            "notice".to_string(),
-            self.notice_details.get(analysis_name).cloned().unwrap_or_default(),
-        );
-        result.insert(
-            "warning".to_string(),
-            self.warning_details.get(analysis_name).cloned().unwrap_or_default(),
-        );
-        result.insert(
-            "critical".to_string(),
-            self.critical_details.get(analysis_name).cloned().unwrap_or_default(),
-        );
-        result
     }
 }
 

@@ -1425,23 +1425,8 @@ mod tests {
     const CONTEXTS: [i64; 5] = [8_000, 16_000, 32_000, 128_000, 262_144];
     const WORDS: &str = "Příliš žluťoučký kůň úpěl ďábelské ódy 🐴 <b>&</b>";
 
-    struct Budgets {
-        extract_input_bytes: usize,
-        group_chunk_bytes: usize,
-        group_max_tokens: u32,
-        review_batch_bytes: usize,
-        review_max_tokens: u32,
-    }
-
-    fn budgets(ctx: i64) -> Budgets {
-        let b = ContextBudget::new(ctx, 32_000);
-        Budgets {
-            extract_input_bytes: b.scaled(10, 3),
-            group_chunk_bytes: b.scaled(40, 6),
-            group_max_tokens: b.out_tokens().min(6_000),
-            review_batch_bytes: b.scaled(40, 6),
-            review_max_tokens: b.out_tokens(),
-        }
+    fn budgets(ctx: i64) -> super::Budgets {
+        super::Budgets::new(&ContextBudget::new(ctx, 32_000))
     }
 
     #[test]

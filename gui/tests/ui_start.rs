@@ -1,10 +1,10 @@
 //! The start flow end to end with the real crawler binary: Start validates, creates the run folder,
 //! spawns the crawler, switches to the Run page and pumps the run's messages into its state until
-//! the outcome. Skipped (with a message) when `target/<profile>/siteone-crawler.exe` is not built.
+//! the outcome.
 
+mod core_support;
 mod ui_common;
 
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use eframe::egui::accesskit::Role;
@@ -15,22 +15,10 @@ use siteone_crawler_gui::model::config::Value;
 use siteone_crawler_gui::model::run_state::RunOutcome;
 use ui_common::{Env, LARGE, harness, settle, shows_text};
 
-/// The crawler next to the test's target folder, if built.
-fn built_crawler() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let profile_dir = exe.parent()?.parent()?;
-    let binary = profile_dir.join(siteone_crawler_gui::model::paths::crawler_binary_name());
-    binary.is_file().then_some(binary)
-}
-
 #[test]
 fn start_runs_the_crawler_and_the_run_page_follows_it_to_the_outcome() {
-    let Some(crawler) = built_crawler() else {
-        eprintln!("skipped: the siteone-crawler binary is not built in this target folder");
-        return;
-    };
     let env = Env::new();
-    let mut app = env.app_with(Some(crawler), Vec::new());
+    let mut app = env.app_with(Some(core_support::crawler_binary().to_path_buf()), Vec::new());
     // Port 1 refuses connections: the crawl ends quickly with "no pages crawled".
     app.session.config.url = "http://127.0.0.1:1/".to_string();
     let schema = app.schema.clone();

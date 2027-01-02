@@ -29,20 +29,11 @@ pub enum CrawlerError {
     #[error("XML error: {0}")]
     Xml(#[from] quick_xml::Error),
 
-    #[error("DNS resolution error: {0}")]
-    Dns(String),
-
-    #[error("TLS/SSL error: {0}")]
-    Tls(String),
-
     #[error("Mail error: {0}")]
     Mail(String),
 
     #[error("Export error: {0}")]
     Export(String),
-
-    #[error("Analysis error: {0}")]
-    Analysis(String),
 
     #[error("{0}")]
     Other(String),

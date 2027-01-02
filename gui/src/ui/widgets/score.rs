@@ -79,12 +79,6 @@ pub fn score_ring(ui: &mut Ui, size: f32, score: f64, name: &str) -> Response {
     response
 }
 
-/// A thin bar filled to `score / 10` in the band's colour.
-pub fn score_bar(ui: &mut Ui, width: f32, score: f64) -> Response {
-    let p = theme::palette(ui);
-    progress::fraction_bar(ui, width, (score / 10.0) as f32, band_tone(score).color(p), p)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

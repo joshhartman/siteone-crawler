@@ -376,16 +376,6 @@ fn normalize_kind(kind: &str) -> String {
 }
 
 impl BrandModel {
-    pub fn is_empty(&self) -> bool {
-        self.people.is_empty()
-            && self.offerings.is_empty()
-            && self.locations.is_empty()
-            && self.facts.is_empty()
-            && self.channels.is_empty()
-            && self.quotes.is_empty()
-            && self.catalogs.is_empty()
-    }
-
     pub fn to_json(&self) -> Value {
         json!({
             "people": self.people.iter().map(|p| json!({

@@ -110,14 +110,6 @@ impl Storage for FileStorage {
         }
     }
 
-    fn delete(&mut self, uq_id: &str) -> CrawlerResult<()> {
-        let file_path = self.get_file_path(uq_id);
-        if file_path.exists() {
-            fs::remove_file(&file_path).map_err(CrawlerError::Io)?;
-        }
-        Ok(())
-    }
-
     fn delete_all(&mut self) -> CrawlerResult<()> {
         if self.cache_dir.exists() {
             // Remove all files recursively within cache_dir, then recreate

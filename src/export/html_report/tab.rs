@@ -45,10 +45,6 @@ impl Tab {
         }
     }
 
-    pub fn set_order(&mut self, order: Option<i32>) {
-        self.order = order;
-    }
-
     /// Returns the final sort order: order > fixed_order > 1000 (default)
     pub fn get_final_sort_order(&self) -> i32 {
         if let Some(order) = self.order {

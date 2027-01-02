@@ -36,7 +36,6 @@ impl<R: Read> Read for CopyingReader<R> {
 pub struct XmlProcessor {
     #[allow(dead_code)]
     config: ProcessorConfig,
-    debug_mode: bool,
     relevant_content_types: Vec<ContentTypeId>,
 }
 
@@ -44,7 +43,6 @@ impl XmlProcessor {
     pub fn new(config: ProcessorConfig) -> Self {
         Self {
             config,
-            debug_mode: false,
             relevant_content_types: vec![ContentTypeId::Xml],
         }
     }
@@ -275,10 +273,6 @@ impl ContentProcessor for XmlProcessor {
 
     fn get_name(&self) -> &str {
         "XmlProcessor"
-    }
-
-    fn set_debug_mode(&mut self, debug_mode: bool) {
-        self.debug_mode = debug_mode;
     }
 }
 

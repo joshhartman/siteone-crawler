@@ -38,20 +38,9 @@ pub struct HtmlToMarkdownConverter {
     bullet_list_marker: String,
     code_block_fence: String,
     horizontal_rule: String,
-    heading_style: HeadingStyle,
-    escape_mode: bool,
-    include_images: bool,
-    convert_tables: bool,
-    convert_strikethrough: bool,
     strikethrough_delimiter: String,
     include_form_control_text: bool,
     source_url: Option<url::Url>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum HeadingStyle {
-    Atx,
-    Setext,
 }
 
 impl HtmlToMarkdownConverter {
@@ -81,11 +70,6 @@ impl HtmlToMarkdownConverter {
             bullet_list_marker: "-".to_string(),
             code_block_fence: "```".to_string(),
             horizontal_rule: "* * *".to_string(),
-            heading_style: HeadingStyle::Atx,
-            escape_mode: true,
-            include_images: true,
-            convert_tables: true,
-            convert_strikethrough: true,
             strikethrough_delimiter: "~~".to_string(),
             include_form_control_text: false,
             source_url: None,
@@ -124,71 +108,12 @@ impl HtmlToMarkdownConverter {
             .unwrap_or_else(|| value.to_string())
     }
 
-    pub fn set_strong_delimiter(&mut self, delimiter: &str) -> &mut Self {
-        self.strong_delimiter = delimiter.to_string();
-        self
-    }
-
-    pub fn set_em_delimiter(&mut self, delimiter: &str) -> &mut Self {
-        self.em_delimiter = delimiter.to_string();
-        self
-    }
-
-    pub fn set_bullet_list_marker(&mut self, marker: &str) -> &mut Self {
-        if ["-", "*", "+"].contains(&marker) {
-            self.bullet_list_marker = marker.to_string();
-        }
-        self
-    }
-
-    pub fn set_code_block_fence(&mut self, fence: &str) -> &mut Self {
-        if fence.len() >= 3 && fence.starts_with('`') {
-            self.code_block_fence = fence.to_string();
-        }
-        self
-    }
-
-    pub fn set_horizontal_rule(&mut self, rule: &str) -> &mut Self {
-        self.horizontal_rule = rule.to_string();
-        self
-    }
-
-    pub fn set_heading_style(&mut self, style: HeadingStyle) -> &mut Self {
-        self.heading_style = style;
-        self
-    }
-
     /// Compliance text extraction needs the wording of consent choices. Keep those known banner
     /// containers while retaining the converter's other implicit exclusions.
     pub fn preserve_cookie_consent_text(&mut self) -> &mut Self {
         self.implicit_excluded_selectors
             .retain(|selector| !COOKIE_CONSENT_SELECTORS.contains(&selector.as_str()));
         self.include_form_control_text = true;
-        self
-    }
-
-    pub fn set_escape_mode(&mut self, enable: bool) -> &mut Self {
-        self.escape_mode = enable;
-        self
-    }
-
-    pub fn set_include_images(&mut self, include: bool) -> &mut Self {
-        self.include_images = include;
-        self
-    }
-
-    pub fn set_convert_tables(&mut self, convert: bool) -> &mut Self {
-        self.convert_tables = convert;
-        self
-    }
-
-    pub fn set_convert_strikethrough(&mut self, convert: bool) -> &mut Self {
-        self.convert_strikethrough = convert;
-        self
-    }
-
-    pub fn set_strikethrough_delimiter(&mut self, delimiter: &str) -> &mut Self {
-        self.strikethrough_delimiter = delimiter.to_string();
         self
     }
 
@@ -450,9 +375,6 @@ impl HtmlToMarkdownConverter {
                     "blockquote" => self.convert_blockquote(node, document, excluded),
                     "table" => self.convert_table(node, document, excluded),
                     "s" | "del" | "strike" => {
-                        if !self.convert_strikethrough {
-                            return self.get_inner_markdown(node, document, excluded);
-                        }
                         let inner = self.collapse_inline_whitespace(&self.get_inner_markdown(node, document, excluded));
                         self.wrap_with_delimiter(&inner, &self.strikethrough_delimiter)
                     }
@@ -624,14 +546,8 @@ impl HtmlToMarkdownConverter {
                 return String::new();
             }
 
-            if self.heading_style == HeadingStyle::Setext && level <= 2 {
-                let underline_char = if level == 1 { '=' } else { '-' };
-                let underline = underline_char.to_string().repeat(content.chars().count());
-                format!("\n\n{}\n{}\n\n", content, underline)
-            } else {
-                let prefix = "#".repeat(level);
-                format!("\n\n{} {}\n\n", prefix, content)
-            }
+            let prefix = "#".repeat(level);
+            format!("\n\n{} {}\n\n", prefix, content)
         } else {
             String::new()
         }
@@ -674,15 +590,6 @@ impl HtmlToMarkdownConverter {
     /// Convert image element to Markdown.
     fn convert_image(&self, node: &NodeRef<Node>) -> String {
         if let Node::Element(el) = node.value() {
-            if !self.include_images {
-                let alt = el.attr("alt").unwrap_or("").to_string();
-                return if alt.is_empty() {
-                    String::new()
-                } else {
-                    self.escape_markdown_chars(&alt)
-                };
-            }
-
             let alt = self.collapse_inline_whitespace(el.attr("alt").unwrap_or(""));
             let src = self.destination(el.attr("src").unwrap_or(""));
             let title = el.attr("title").unwrap_or("").to_string();
@@ -806,11 +713,6 @@ impl HtmlToMarkdownConverter {
 
     /// Convert table element to Markdown.
     fn convert_table(&self, node: &NodeRef<Node>, document: &Html, excluded: &[ego_tree::NodeId]) -> String {
-        if !self.convert_tables {
-            // Return clean HTML table
-            return format!("\n\n{}\n\n", self.extract_text_content(node).trim());
-        }
-
         let mut rows: Vec<Vec<String>> = Vec::new();
         let mut header_cells: Vec<String> = Vec::new();
         let mut max_col_lengths: Vec<usize> = Vec::new();
@@ -1058,9 +960,6 @@ impl HtmlToMarkdownConverter {
 
     /// Escape Markdown special characters.
     fn escape_markdown_chars(&self, text: &str) -> String {
-        if !self.escape_mode {
-            return text.to_string();
-        }
         let mut result = text.replace('\\', "\\\\");
         for ch in &[
             '`', '*', '_', '{', '}', '[', ']', '(', ')', '#', '+', '-', '.', '!', '|',
@@ -1277,18 +1176,9 @@ mod tests {
 
     #[test]
     fn test_heading_atx() {
-        let mut converter = HtmlToMarkdownConverter::new("<h1>Title</h1>", vec![]);
-        converter.set_heading_style(HeadingStyle::Atx);
+        let converter = HtmlToMarkdownConverter::new("<h1>Title</h1>", vec![]);
         let md = converter.get_markdown();
         assert!(md.contains("# Title"));
-    }
-
-    #[test]
-    fn test_heading_setext() {
-        let mut converter = HtmlToMarkdownConverter::new("<h1>Title</h1>", vec![]);
-        converter.set_heading_style(HeadingStyle::Setext);
-        let md = converter.get_markdown();
-        assert!(md.contains("Title\n====="));
     }
 
     #[test]
@@ -1458,16 +1348,15 @@ mod tests {
 
     #[test]
     fn test_adjacent_sections_have_spacing() {
-        let converter = HtmlToMarkdownConverter::new(
-            "<section><p>First</p></section><section><p>Second</p></section>",
-            vec![],
-        );
+        let converter = HtmlToMarkdownConverter::new("<section>First</section><section>Second</section>", vec![]);
         let md = converter.get_markdown();
         assert!(
             !md.contains("FirstSecond"),
             "Adjacent sections should not concatenate: {}",
             md
         );
+        assert!(md.contains("First"));
+        assert!(md.contains("Second"));
     }
 
     #[test]

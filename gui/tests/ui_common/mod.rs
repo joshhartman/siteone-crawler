@@ -38,27 +38,25 @@ pub const SMALL: egui::Vec2 = egui::vec2(1000.0, 640.0);
 #[derive(Default)]
 pub struct ScriptedDialogs {
     pub answers: RefCell<VecDeque<Option<PathBuf>>>,
-    pub asked: RefCell<Vec<String>>,
 }
 
 impl ScriptedDialogs {
-    fn next(&self, request: &FileRequest) -> Option<PathBuf> {
-        self.asked.borrow_mut().push(request.title.clone());
+    fn next(&self) -> Option<PathBuf> {
         self.answers.borrow_mut().pop_front().flatten()
     }
 }
 
 impl FileDialogs for ScriptedDialogs {
-    fn open_file(&self, request: &FileRequest) -> Option<PathBuf> {
-        self.next(request)
+    fn open_file(&self, _request: &FileRequest) -> Option<PathBuf> {
+        self.next()
     }
 
-    fn save_file(&self, request: &FileRequest) -> Option<PathBuf> {
-        self.next(request)
+    fn save_file(&self, _request: &FileRequest) -> Option<PathBuf> {
+        self.next()
     }
 
-    fn pick_folder(&self, request: &FileRequest) -> Option<PathBuf> {
-        self.next(request)
+    fn pick_folder(&self, _request: &FileRequest) -> Option<PathBuf> {
+        self.next()
     }
 }
 

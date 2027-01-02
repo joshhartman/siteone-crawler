@@ -18,7 +18,7 @@ pub mod toast;
 
 use eframe::egui::{
     self, Align, Color32, CornerRadius, FontId, Frame, Layout, Margin, Response, RichText, Role, Sense, Stroke,
-    TextFormat, Ui, Vec2, WidgetInfo, WidgetText, text::LayoutJob,
+    TextFormat, Ui, Vec2, WidgetInfo, text::LayoutJob,
 };
 use egui_material_icons::{MaterialIcon, icons};
 
@@ -680,11 +680,6 @@ pub fn clipped(
 /// A label in `text` colour that is selectable (paths, commands).
 pub fn selectable_mono(ui: &mut Ui, text: &str) -> Response {
     ui.add(egui::Label::new(theme::mono(text)).selectable(true).wrap())
-}
-
-/// Text for widgets that need an accessible name as plain words.
-pub fn plain(text: impl Into<WidgetText>) -> WidgetText {
-    text.into()
 }
 
 /// A one-line label in a box `width` wide, aligned to its start (`Align::Min`) or end

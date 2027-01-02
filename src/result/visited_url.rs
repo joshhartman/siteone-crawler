@@ -10,10 +10,6 @@ use crate::types::ContentTypeId;
 use crate::utils;
 
 // Error status codes (negative values)
-pub const ERROR_CONNECTION_FAIL: i32 = -1;
-pub const ERROR_TIMEOUT: i32 = -2;
-pub const ERROR_SERVER_RESET: i32 = -3;
-pub const ERROR_SEND_ERROR: i32 = -4;
 pub const ERROR_SKIPPED: i32 = -6;
 
 // Cache type flags (bitwise OR)
@@ -236,24 +232,10 @@ impl VisitedUrl {
         self.status_code < 0
     }
 
-    pub fn get_scheme(&self) -> Option<String> {
-        url::Url::parse(&self.url).ok().map(|u| u.scheme().to_string())
-    }
-
     pub fn get_host(&self) -> Option<String> {
         url::Url::parse(&self.url)
             .ok()
             .and_then(|u| u.host_str().map(|h| h.to_string()))
-    }
-
-    pub fn get_port(&self) -> u16 {
-        if let Ok(parsed) = url::Url::parse(&self.url) {
-            parsed.port().unwrap_or_else(|| if self.is_https() { 443 } else { 80 })
-        } else if self.is_https() {
-            443
-        } else {
-            80
-        }
     }
 
     pub fn get_cache_type_label(&self) -> String {

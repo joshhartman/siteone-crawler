@@ -258,11 +258,6 @@ impl LinkGraph {
     pub fn facts(&self, url: &str) -> Option<UrlFacts> {
         self.facts.get(url).copied()
     }
-
-    /// Whether the `results` rows carry link facts.
-    pub fn has_facts(&self) -> bool {
-        !self.facts.is_empty()
-    }
 }
 
 /// A page that references a URL, with what the crawler reported about that reference.

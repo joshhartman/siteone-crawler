@@ -350,24 +350,6 @@ mod tests {
         assert_eq!(format_count(2_500_000), "2.500M (2500000)");
     }
 
-    #[test]
-    fn format_category_line_shape() {
-        let u = CategoryUsage {
-            calls: 12,
-            cache_hits: 0,
-            prompt_tokens: 40_079,
-            completion_tokens: 4_609,
-            network_time_ms: 0,
-            ..Default::default()
-        };
-        let line = format_category_line("SEO analysis", &u);
-        assert!(line.contains("SEO analysis"));
-        assert!(line.contains("12 request(s)"));
-        assert!(line.contains("input 40.1k"));
-        assert!(line.contains("output 4.6k"));
-        assert!(!line.contains("from cache"));
-    }
-
     /// Serializes the tests that record into the process-wide totals.
     static GLOBALS: Mutex<()> = Mutex::new(());
 

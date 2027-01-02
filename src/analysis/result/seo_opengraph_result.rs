@@ -3,9 +3,7 @@
 
 use super::heading_tree_item::HeadingTreeItem;
 
-pub const ROBOTS_INDEX: i32 = 1;
 pub const ROBOTS_NOINDEX: i32 = 0;
-pub const ROBOTS_FOLLOW: i32 = 1;
 pub const ROBOTS_NOFOLLOW: i32 = 2;
 
 #[derive(Debug, Clone)]

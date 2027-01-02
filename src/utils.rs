@@ -714,30 +714,6 @@ pub fn get_colored_severity(severity: &str) -> String {
     }
 }
 
-pub fn get_colored_criticals(criticals: i32, str_pad_to: usize) -> String {
-    if criticals == 0 {
-        criticals.to_string()
-    } else {
-        get_color_text(&format!("{:<width$}", criticals, width = str_pad_to), "red", true)
-    }
-}
-
-pub fn get_colored_warnings(warnings: i32, str_pad_to: usize) -> String {
-    if warnings == 0 {
-        warnings.to_string()
-    } else {
-        get_color_text(&format!("{:<width$}", warnings, width = str_pad_to), "magenta", false)
-    }
-}
-
-pub fn get_colored_notices(notices: i32, str_pad_to: usize) -> String {
-    if notices == 0 {
-        notices.to_string()
-    } else {
-        get_color_text(&format!("{:<width$}", notices, width = str_pad_to), "blue", false)
-    }
-}
-
 pub fn get_content_type_name_by_id(content_type_id: ContentTypeId) -> &'static str {
     content_type_id.name()
 }

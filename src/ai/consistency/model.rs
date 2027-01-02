@@ -406,19 +406,6 @@ pub enum Disposition {
     Explainable,
     NotComparable,
     InsufficientContext,
-    NotReviewed(NotReviewedReason),
-}
-
-/// Why a group was not reviewed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum NotReviewedReason {
-    /// Over the review cap.
-    Cap,
-    /// The review call failed or gave no valid result for the group.
-    CallFailed,
-    /// `--ai-max-tokens` is too low for a review.
-    OutputBudget,
 }
 
 #[cfg(test)]

@@ -95,7 +95,6 @@ use crate::version;
 
 /// Entry in the URL queue
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct QueueEntry {
     pub url: String,
     pub uq_id: String,
@@ -122,7 +121,6 @@ pub struct VisitedEntry {
 
 /// Entry for a skipped URL
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct SkippedEntry {
     pub url: String,
     pub reason: SkippedReason,
@@ -2362,23 +2360,6 @@ impl Crawler {
         (host.to_string(), path.to_string())
     }
 
-    /// Remove AVIF and WebP support from Accept header (for offline export)
-    pub fn remove_avif_and_webp_support_from_accept_header(&mut self) {
-        self.accept_header = self.accept_header.replace("image/avif,", "").replace("image/webp,", "");
-    }
-
-    /// Terminate the crawler
-    pub fn terminate(&self) {
-        self.terminated.store(true, Ordering::SeqCst);
-    }
-
-    /// Get forced IP for domain and port from --resolve options
-    pub fn get_forced_ip_for_domain_and_port(&self, domain: &str, port: u16) -> Option<String> {
-        self.resolve_cache
-            .get(&format!("{}:{}", domain, port))
-            .map(|v| v.value().clone())
-    }
-
     /// Get cache type flags from response headers
     fn get_cache_type_flags(headers: &HashMap<String, String>) -> u32 {
         use crate::result::visited_url::*;
@@ -2462,14 +2443,6 @@ impl Crawler {
         &self.content_processor_manager
     }
 
-    pub fn get_initial_parsed_url(&self) -> &ParsedUrl {
-        &self.initial_parsed_url
-    }
-
-    pub fn get_options(&self) -> &Arc<CoreOptions> {
-        &self.options
-    }
-
     pub fn get_output(&self) -> &Arc<Mutex<Box<dyn Output>>> {
         &self.output
     }
@@ -2478,24 +2451,12 @@ impl Crawler {
         &self.status
     }
 
-    pub fn get_visited(&self) -> &Arc<DashMap<String, VisitedEntry>> {
-        &self.visited
-    }
-
-    pub fn get_queue(&self) -> &Arc<DashMap<String, QueueEntry>> {
-        &self.queue
-    }
-
     pub fn get_skipped(&self) -> &Arc<DashMap<String, SkippedEntry>> {
         &self.skipped
     }
 
     pub fn get_analysis_manager(&self) -> &Arc<Mutex<AnalysisManager>> {
         &self.analysis_manager
-    }
-
-    pub fn get_done_urls_count(&self) -> usize {
-        self.done_urls_count.load(Ordering::SeqCst)
     }
 
     /// Every link found, with `--link-details`.

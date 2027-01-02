@@ -53,12 +53,6 @@ impl HeaderStats {
         }
     }
 
-    pub fn get_sorted_unique_values(&self) -> Vec<(&String, &usize)> {
-        let mut sorted: Vec<_> = self.unique_values.iter().collect();
-        sorted.sort_by(|a, b| b.1.cmp(a.1));
-        sorted
-    }
-
     pub fn get_formatted_header_name(&self) -> String {
         let words: Vec<String> = self
             .header
