@@ -1996,9 +1996,9 @@ fn default_user_agent_names_the_fixed_chrome_version() {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    let signature = format!("SiteOne-Crawler/{}", siteone_crawler::version::CODE);
+    let signature = siteone_crawler::version::USER_AGENT_SIGNATURE;
     let expected = format!(
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{}.0.0.0 Safari/537.36 {signature}",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{}.0.0.0 Safari/537.36 ({signature})",
         siteone_crawler::version::CHROME_MAJOR
     );
     let requests = site.requests();

@@ -95,7 +95,8 @@ cargo test -p siteone-crawler-gui
   that the site loads from other sites are counted but not checked. At most 2,000 links per run;
   4 at a time, one at a time per host, 500 ms apart. A server that never answers is asked twice
   (once when its DNS lookup fails); its other links are marked failed without a request. *Refused* (401, 403, 429) means the site turned
-  an automated request away — the link may well work in a browser; *Broken* is any other 4xx/5xx or
+  an automated request away — the link may well work in a browser (*Bot protection*: Cloudflare asked
+  for a human, so check the link by hand); *Broken* is any other 4xx/5xx or
   no answer (DNS, connection, TLS, timeout, too many redirects). The site's `--http-auth`,
   `--header` values and cookies are never sent to other sites. *Check external links now* in the
   Link checker tab checks any finished run, also one crawled with the switch off.

@@ -256,7 +256,8 @@ after the crawl (`backend/link_check.rs`, no egui; workers + `mpsc` + waker like
   as `<link href>` counts as a file.
 - **One check per link**: one `GET` following at most 10 redirects (the chain is that one check).
   Headers: a User-Agent — the run's `--user-agent` with its trailing-`!` rule, else a current desktop
-  Chrome string plus `SiteOne-Crawler/<version>` — and `Accept: text/html,*/*`. Never the site's
+  Chrome string plus `(SiteOne)` —, `Accept: text/html,*/*` and the `Sec-Fetch-*` headers of a browser
+  that opens a link (Facebook answers a Chrome User-Agent without them with 400). Never the site's
   `--http-auth`, `--header` values or cookies. The run's `--proxy`; its `--timeout`, at least 10 s,
   for the whole request. Certificates are always verified (an invalid one is a TLS error).
 - **Reading the answer**: the final status and URL; only for an OK HTML answer at most 256 KB of the
@@ -264,7 +265,9 @@ after the crawl (`backend/link_check.rs`, no egui; workers + `mpsc` + waker like
   common entities decoded, whitespace collapsed, at most 200 characters). Nothing else is parsed or
   requested.
 - **Outcome**: *OK* (below 400 after the redirects), *Refused* (401, 403, 429: an automated request
-  was turned away — flagged, not called dead), *Broken* (other 4xx/5xx, or no answer: DNS,
+  was turned away — flagged, not called dead; also a Cloudflare challenge, `cf-mitigated: challenge`,
+  whatever its status: shown as *Bot protection*, in the link report as "Blocked by bot protection –
+  check by hand"), *Broken* (other 4xx/5xx, or no answer: DNS,
   connection, TLS, timeout, too many redirects, other). Kept per link: status, failure, final URL,
   title, time, the pages it was found on.
 - **Politeness**: 4 workers; one request at a time per host and at least 500 ms between two

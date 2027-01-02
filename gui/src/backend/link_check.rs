@@ -7,8 +7,9 @@
 //!   [`MAX_REDIRECTS`]); the chain counts as that one check. Nothing else is requested: not the
 //!   page's images, scripts, styles or links.
 //! - **Headers:** `User-Agent` ([`user_agent`]: the run's `--user-agent` with its trailing-`!` rule,
-//!   else a current desktop Chrome string followed by `SiteOne-Crawler/<version>`) and
-//!   `Accept: text/html,*/*` (reqwest adds `Accept-Encoding`). Never the site's `--http-auth`,
+//!   else a current desktop Chrome string followed by `(SiteOne)`),
+//!   `Accept: text/html,*/*` and the `Sec-Fetch-*` headers of a browser that opens a link
+//!   ([`NAVIGATION_HEADERS`]; reqwest adds `Accept-Encoding`). Never the site's `--http-auth`,
 //!   `--header` values or cookies (no cookie store).
 //! - **Network settings:** the run's `--proxy`; the run's `--timeout`, at least [`MIN_TIMEOUT`],
 //!   for the whole request including the body. TLS certificates are always verified: an invalid
@@ -57,6 +58,14 @@ pub const MIN_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAX_TITLE_CHARS: usize = 200;
 
 const ACCEPT_VALUE: &str = "text/html,*/*";
+/// What a browser sends with the request of a page the user opens. Some sites (Facebook) answer a
+/// Chrome User-Agent without them with an error 400.
+const NAVIGATION_HEADERS: [(&str, &str); 4] = [
+    ("sec-fetch-dest", "document"),
+    ("sec-fetch-mode", "navigate"),
+    ("sec-fetch-site", "none"),
+    ("sec-fetch-user", "?1"),
+];
 /// How long an idle worker sleeps before it looks for work again (also the cancel latency).
 const POLL: Duration = Duration::from_millis(50);
 /// Error texts are cut to this many characters.
@@ -97,16 +106,16 @@ impl CheckSettings {
 }
 
 /// The User-Agent of the check: `custom` (the run's `--user-agent`) with the CLI's rule — a
-/// trailing `!` is removed and means "no signature", otherwise ` SiteOne-Crawler/<version>` is
+/// trailing `!` is removed and means "no signature", otherwise ` (SiteOne)` is
 /// added — or the crawler's default desktop string (`siteone_crawler::version::CHROME_MAJOR`)
 /// with the signature.
 pub fn user_agent(custom: Option<&str>) -> String {
-    let signature = format!("SiteOne-Crawler/{}", siteone_crawler::version::CODE);
+    let signature = siteone_crawler::version::USER_AGENT_SIGNATURE;
     match custom.map(str::trim).filter(|custom| !custom.is_empty()) {
         Some(custom) if custom.ends_with('!') => custom.trim_end_matches('!').trim_end().to_string(),
-        Some(custom) => format!("{custom} {signature}"),
+        Some(custom) => format!("{custom} ({signature})"),
         None => format!(
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{}.0.0.0 Safari/537.36 {signature}",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{}.0.0.0 Safari/537.36 ({signature})",
             siteone_crawler::version::CHROME_MAJOR
         ),
     }
@@ -404,6 +413,9 @@ pub(crate) fn build_client(settings: &CheckSettings) -> Result<Client, String> {
     install_crypto_provider();
     let mut headers = HeaderMap::new();
     headers.insert(ACCEPT, HeaderValue::from_static(ACCEPT_VALUE));
+    for (name, value) in NAVIGATION_HEADERS {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
     // A User-Agent that is no valid header value would fail the whole check: use the default.
     let user_agent = if HeaderValue::from_str(&settings.user_agent).is_ok() {
         settings.user_agent.clone()
@@ -592,7 +604,12 @@ pub fn check_link(client: &Client, link: &ExternalLink, cancel: &AtomicBool) -> 
         Ok(mut response) => {
             let status = response.status().as_u16();
             result.status = Some(status);
-            result.outcome = classify_status(status);
+            result.bot_protection = is_bot_challenge(response.headers());
+            result.outcome = if result.bot_protection {
+                Outcome::Refused
+            } else {
+                classify_status(status)
+            };
             if response.url().as_str() != url {
                 result.final_url = Some(response.url().to_string());
             }
@@ -610,6 +627,13 @@ pub fn check_link(client: &Client, link: &ExternalLink, cancel: &AtomicBool) -> 
     }
     result.ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     result
+}
+
+/// Whether Cloudflare answered with its "are you human" challenge instead of the page.
+fn is_bot_challenge(headers: &HeaderMap) -> bool {
+    headers
+        .get("cf-mitigated")
+        .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"challenge"))
 }
 
 fn is_html(headers: &HeaderMap) -> bool {
@@ -1018,20 +1042,20 @@ mod tests {
 
     #[test]
     fn the_user_agent_follows_the_cli_rules() {
-        let signature = format!("SiteOne-Crawler/{}", siteone_crawler::version::CODE);
-        assert_eq!(user_agent(Some("MyBot/1.0")), format!("MyBot/1.0 {signature}"));
+        let signature = siteone_crawler::version::USER_AGENT_SIGNATURE;
+        assert_eq!(user_agent(Some("MyBot/1.0")), format!("MyBot/1.0 ({signature})"));
         assert_eq!(user_agent(Some("MyBot/1.0 !")), "MyBot/1.0");
         let default = user_agent(None);
         assert!(
             default.starts_with("Mozilla/5.0 (Windows NT 10.0; Win64; x64)"),
             "{default}"
         );
-        assert!(default.ends_with(&signature), "{default}");
+        assert!(default.ends_with(&format!("({signature})")), "{default}");
         assert_eq!(user_agent(Some("  ")), default);
         assert_eq!(
             default,
             format!(
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{}.0.0.0 Safari/537.36 {signature}",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{}.0.0.0 Safari/537.36 ({signature})",
                 siteone_crawler::version::CHROME_MAJOR
             )
         );

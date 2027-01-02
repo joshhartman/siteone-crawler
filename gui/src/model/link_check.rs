@@ -342,7 +342,8 @@ pub fn link_list(data: &ResultData, site_url: &str) -> LinkList {
 pub enum Outcome {
     /// 4xx/5xx other than [`Outcome::Refused`], or no answer at all.
     Broken,
-    /// 401, 403, 429: the site turned an automated request away. Flagged, but not called dead.
+    /// 401, 403, 429 or a bot-protection challenge: the site turned an automated request away.
+    /// Flagged, but not called dead.
     Refused,
     /// An answer below 400 after the redirects.
     #[default]
@@ -384,6 +385,9 @@ pub fn classify_status(status: u16) -> Outcome {
     }
 }
 
+/// What [`LinkResult::bot_protection`] means, in words.
+pub const BOT_PROTECTION: &str = "Blocked by bot protection – check by hand";
+
 /// The check of one link.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -394,6 +398,8 @@ pub struct LinkResult {
     pub outcome: Outcome,
     /// The final HTTP status (after the redirects); `None` without an answer.
     pub status: Option<u16>,
+    /// The answer was the challenge of a bot protection, not the page (always refused).
+    pub bot_protection: bool,
     /// Why there was no answer.
     pub failure: Option<Failure>,
     /// The error in words (no answer), for the tooltip.
@@ -406,9 +412,10 @@ pub struct LinkResult {
 }
 
 impl LinkResult {
-    /// The status chip: the code, "Refused 403", or the failure in words.
+    /// The status chip: the code, "Refused 403", "Bot protection", or the failure in words.
     pub fn status_label(&self) -> String {
         match (self.outcome, self.status, self.failure) {
+            (Outcome::Refused, _, _) if self.bot_protection => "Bot protection".to_string(),
             (Outcome::Refused, Some(status), _) => format!("Refused {status}"),
             (_, Some(status), _) => status.to_string(),
             (_, None, Some(failure)) => failure.label().to_string(),
@@ -1132,6 +1139,9 @@ mod tests {
             ..LinkResult::default()
         };
         assert_eq!(result.status_label(), "Refused 403");
+        result.bot_protection = true;
+        assert_eq!(result.status_label(), "Bot protection");
+        result.bot_protection = false;
         result.outcome = Outcome::Broken;
         result.status = Some(404);
         assert_eq!(result.status_label(), "404");

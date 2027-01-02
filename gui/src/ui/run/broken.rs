@@ -40,7 +40,7 @@ use egui_material_icons::icons;
 
 use super::{CheckStatus, RunAction, RunView, padded};
 use crate::model::coverage::{self, Gap, GapInput};
-use crate::model::link_check::{LinkResult, Outcome, OutcomeCounts, classify_status};
+use crate::model::link_check::{BOT_PROTECTION, LinkResult, Outcome, OutcomeCounts, classify_status};
 use crate::model::link_data::{CrawlerRef, LinkGraph, Referrer, TargetRefs, text_on};
 use crate::model::link_report::group_by_page;
 use crate::model::link_text::{LinkTexts, RefPosition, TextLookup};
@@ -486,9 +486,10 @@ impl<'a> Item<'a> {
         }
     }
 
-    /// What the status chip's tooltip explains: why a link got no answer.
+    /// What the status chip's tooltip explains: why a link got no answer, or not the page.
     fn status_tip(&self) -> Option<&'a str> {
         match self {
+            Item::Link(link, _) if link.bot_protection => Some(BOT_PROTECTION),
             Item::Link(link, _) => link.error.as_deref(),
             Item::Mistyped { .. } => Some(MISTYPED_SCHEME_TIP),
             Item::Crawled { .. } => None,

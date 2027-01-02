@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use super::{App, PastLoad};
 use crate::backend::shell;
 use crate::model::coverage::{self, CrawlScope, Gap, GapInput};
-use crate::model::link_check::{Outcome, OutcomeCounts, RunLinks};
+use crate::model::link_check::{BOT_PROTECTION, Outcome, OutcomeCounts, RunLinks};
 use crate::model::link_data::{CrawlerRef, Referrer, text_on};
 use crate::model::link_report::{LinkReport, ReportGroup, ReportRow, group_by_page};
 use crate::model::run_state::RunState;
@@ -74,7 +74,11 @@ fn gather(source: &Source<'_>) -> LinkReport {
             .collect();
         let total = target.map_or(referrers.len(), |target| target.in_links as usize);
         row_of(
-            link.status_label(),
+            if link.bot_protection {
+                BOT_PROTECTION.to_string()
+            } else {
+                link.status_label()
+            },
             &link.url,
             link.title.clone().unwrap_or_default(),
             referrers,

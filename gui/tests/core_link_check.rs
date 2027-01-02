@@ -116,6 +116,7 @@ fn each_link_is_requested_once_and_nothing_the_page_references() {
         "/ok",
         "/404",
         "/403",
+        "/challenge",
         "/500",
         "/redirect/1",
         "/loop",
@@ -150,6 +151,12 @@ fn each_link_is_requested_once_and_nothing_the_page_references() {
     assert_eq!(result("/404").title, None, "an error page's title is not read");
     assert_eq!(result("/403").outcome, Outcome::Refused);
     assert_eq!(result("/403").status_label(), "Refused 403");
+    let challenge = result("/challenge");
+    assert_eq!(
+        (challenge.outcome, challenge.status, challenge.bot_protection),
+        (Outcome::Refused, Some(503), true)
+    );
+    assert_eq!(challenge.status_label(), "Bot protection");
     assert_eq!(
         (result("/500").outcome, result("/500").status),
         (Outcome::Broken, Some(500))
@@ -194,7 +201,16 @@ fn each_link_is_requested_once_and_nothing_the_page_references() {
     // the pages reference.
     let counts = server.counts();
     for path in [
-        "/ok", "/404", "/403", "/500", "/slow", "/close", "/garbage", "/big", "/notitle",
+        "/ok",
+        "/404",
+        "/403",
+        "/challenge",
+        "/500",
+        "/slow",
+        "/close",
+        "/garbage",
+        "/big",
+        "/notitle",
     ] {
         assert_eq!(counts.get(path), Some(&1), "{path}: {counts:?}");
     }
@@ -217,10 +233,14 @@ fn each_link_is_requested_once_and_nothing_the_page_references() {
     let written = server.big_written();
     assert!(written.len() == 1 && written[0] < BIG_BODY, "{written:?}");
 
-    // Only the User-Agent and Accept of the check: never the site's headers or cookies.
+    // Only the User-Agent, Accept and Sec-Fetch headers of the check: never the site's headers or cookies.
     for request in server.requests() {
         assert_eq!(request.header("user-agent"), Some("LinkTester/1.0"), "{request:?}");
         assert_eq!(request.header("accept"), Some("text/html,*/*"));
+        assert_eq!(request.header("sec-fetch-dest"), Some("document"));
+        assert_eq!(request.header("sec-fetch-mode"), Some("navigate"));
+        assert_eq!(request.header("sec-fetch-site"), Some("none"));
+        assert_eq!(request.header("sec-fetch-user"), Some("?1"));
         for name in ["cookie", "authorization", "x-site-token"] {
             assert_eq!(request.header(name), None, "{name} sent: {request:?}");
         }

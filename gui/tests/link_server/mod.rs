@@ -216,6 +216,12 @@ fn serve(mut stream: TcpStream, shared: &Shared) {
         ),
         "/404" => respond(&mut stream, "404 Not Found", &html, page("Not found", "").as_bytes()),
         "/403" => respond(&mut stream, "403 Forbidden", &html, page("Forbidden", "").as_bytes()),
+        "/challenge" => respond(
+            &mut stream,
+            "503 Service Unavailable",
+            &[("Content-Type", "text/html"), ("Cf-Mitigated", "challenge")],
+            page("Just a moment...", "").as_bytes(),
+        ),
         "/500" => respond(&mut stream, "500 Internal Server Error", &[], b"oops"),
         "/redirect/1" => respond(&mut stream, "301 Moved Permanently", &[("Location", "/redirect/2")], b""),
         "/redirect/2" => respond(&mut stream, "302 Found", &[("Location", "/redirect/3")], b""),
