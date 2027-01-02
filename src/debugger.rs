@@ -1,130 +1,95 @@
 // SiteOne Crawler - Debugger
 // (c) Jan Reges <jan.reges@siteone.cz>
+//
+// Messages of `--debug` (on stderr, so that the report on stdout stays intact) and of
+// `--debug-log-file`. `--debug-url-regex` selects the URLs that get messages of their own.
 
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use fancy_regex::Regex;
 
 use crate::utils;
 
 pub const DEBUG: &str = "debug";
-pub const INFO: &str = "info";
 pub const NOTICE: &str = "notice";
-pub const WARNING: &str = "warning";
-pub const CRITICAL: &str = "critical";
 
-static DEBUG_ENABLED: RwLock<bool> = RwLock::new(false);
-static DEBUG_PRINT_TO_OUTPUT: RwLock<bool> = RwLock::new(false);
-static DEBUG_LOG_FILE: RwLock<Option<String>> = RwLock::new(None);
+struct Config {
+    print: bool,
+    log_file: Option<String>,
+    url_regex: Vec<Regex>,
+}
+
+/// `None` while neither `--debug` nor `--debug-log-file` is set.
+static CONFIG: RwLock<Option<Config>> = RwLock::new(None);
+/// Set once a failed write to the log file was reported.
+static LOG_FAILED: AtomicBool = AtomicBool::new(false);
+
+/// Without `debug_enabled`, a log file is written but nothing is printed.
+pub fn set_config(debug_enabled: bool, debug_log_file: Option<&str>, debug_url_regex: &[String]) {
+    let config = (debug_enabled || debug_log_file.is_some()).then(|| Config {
+        print: debug_enabled,
+        log_file: debug_log_file.map(utils::get_absolute_path),
+        url_regex: debug_url_regex
+            .iter()
+            .filter_map(|regex| Regex::new(&utils::extract_pcre_regex_pattern(regex)).ok())
+            .collect(),
+    });
+    if let Ok(mut current) = CONFIG.write() {
+        *current = config;
+    }
+}
+
+pub fn is_enabled() -> bool {
+    CONFIG.read().is_ok_and(|config| config.is_some())
+}
+
+/// Whether debugging is on and a `--debug-url-regex` matches the URL as the page writes it or the
+/// absolute URL it resolves to on the page `source_url`.
+pub fn is_url_selected(url: &str, source_url: &str) -> bool {
+    let Ok(config) = CONFIG.read() else { return false };
+    let Some(config) = config.as_ref().filter(|config| !config.url_regex.is_empty()) else {
+        return false;
+    };
+    let absolute_url = utils::get_absolute_url_by_base_url(source_url, url);
+    config
+        .url_regex
+        .iter()
+        .any(|regex| regex.is_match(url).unwrap_or(false) || regex.is_match(&absolute_url).unwrap_or(false))
+}
 
 pub fn debug(category: &str, message: &str, severity: &str, time: Option<f64>, size: Option<i64>) {
-    let enabled = DEBUG_ENABLED.read().map(|v| *v).unwrap_or(false);
-    if !enabled {
-        return;
-    }
+    let Ok(config) = CONFIG.read() else { return };
+    let Some(config) = config.as_ref() else { return };
 
     let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-    let mut final_message = format!("{} | {:8} | {:14} | ", now, severity, category,);
-
+    let mut line = format!("{} | {:8} | {:14} | ", now, severity, category);
     if let Some(t) = time {
-        final_message.push_str(&format!("{:7} | ", utils::get_formatted_duration(t)));
+        line.push_str(&format!("{:7} | ", utils::get_formatted_duration(t)));
     }
     if let Some(s) = size {
-        final_message.push_str(&format!("{:7} | ", utils::get_formatted_size(s, 0)));
+        line.push_str(&format!("{:7} | ", utils::get_formatted_size(s, 0)));
     }
+    line.push_str(message);
+    line.push('\n');
 
-    final_message.push_str(message);
-
-    print_debug(&final_message);
-    log_debug(&final_message);
-}
-
-pub fn console_array_debug(row_data: &[String], col_widths: &[usize]) {
-    let enabled = DEBUG_ENABLED.read().map(|v| *v).unwrap_or(false);
-    if !enabled {
-        return;
+    // One write per line, so that lines of parallel workers never mix. Never `eprintln!`: it
+    // panics when stderr is gone.
+    if config.print {
+        let _ = std::io::stderr().write_all(line.as_bytes());
     }
-
-    let console_width = utils::get_console_width();
-    let widths: Vec<usize> = if col_widths.is_empty() {
-        let col_width = console_width / row_data.len();
-        vec![col_width.max(10); row_data.len()]
-    } else {
-        col_widths.iter().map(|w| (*w).max(10)).collect()
-    };
-
-    let mut row = Vec::new();
-    for (i, value) in row_data.iter().enumerate() {
-        let w = widths.get(i).copied().unwrap_or(10);
-        let val = if value.len() > w {
-            utils::truncate_in_two_thirds(value, w, "..", None)
-        } else {
-            format!("{:<width$}", value, width = w)
-        };
-        row.push(val);
-    }
-
-    let message = row.join(" | ");
-    print_debug(&message);
-    log_debug(&message);
-}
-
-pub fn force_enabled_debug(log_file: Option<&str>) {
-    if let Ok(mut d) = DEBUG_ENABLED.write() {
-        *d = true;
-    }
-    if let Ok(mut p) = DEBUG_PRINT_TO_OUTPUT.write() {
-        *p = true;
-    }
-    if let Some(f) = log_file
-        && let Ok(mut lf) = DEBUG_LOG_FILE.write()
-    {
-        *lf = Some(f.to_string());
-    }
-}
-
-pub fn set_config(debug_enabled: bool, debug_log_file: Option<&str>) {
-    if debug_enabled {
-        if let Ok(mut d) = DEBUG_ENABLED.write() {
-            *d = true;
-        }
-        if let Ok(mut p) = DEBUG_PRINT_TO_OUTPUT.write() {
-            *p = true;
-        }
-        if let Some(f) = debug_log_file
-            && let Ok(mut lf) = DEBUG_LOG_FILE.write()
+    if let Some(path) = &config.log_file {
+        let written = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .and_then(|mut file| file.write_all(line.as_bytes()));
+        if let Err(error) = written
+            && !LOG_FAILED.swap(true, Ordering::SeqCst)
         {
-            *lf = Some(f.to_string());
-        }
-    } else if debug_log_file.is_some() {
-        // when debug is disabled but debugLogFile is set, logging to file is enabled but printing to output is not
-        if let Ok(mut d) = DEBUG_ENABLED.write() {
-            *d = true;
-        }
-        if let Ok(mut p) = DEBUG_PRINT_TO_OUTPUT.write() {
-            *p = false;
-        }
-        if let Some(f) = debug_log_file
-            && let Ok(mut lf) = DEBUG_LOG_FILE.write()
-        {
-            *lf = Some(f.to_string());
-        }
-    }
-}
-
-fn print_debug(message: &str) {
-    let should_print = DEBUG_PRINT_TO_OUTPUT.read().map(|v| *v).unwrap_or(false);
-    if should_print {
-        println!("{}", message);
-    }
-}
-
-fn log_debug(message: &str) {
-    let log_file = DEBUG_LOG_FILE.read().ok().and_then(|v| v.clone());
-    if let Some(path) = log_file {
-        let abs_path = utils::get_absolute_path(&path);
-        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&abs_path) {
-            let _ = writeln!(file, "{}", message);
+            let _ = writeln!(std::io::stderr(), "Unable to write --debug-log-file '{path}': {error}");
         }
     }
 }

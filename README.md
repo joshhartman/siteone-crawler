@@ -728,9 +728,9 @@ paths (e.g. `../about/index.html`), so the copy also works when opened directly 
 
 | Parameter | Description |
 |-----------|-------------|
-| `--debug` | Activate debug mode. |
+| `--debug` | Activate debug mode: debug messages are printed to stderr (how `robots.txt` was loaded, requests changed by `--transform-url`, and the URLs of `--debug-url-regex`). |
 | `--debug-log-file=<file>` | Log file for debug messages. When set without `--debug`, logging is active without visible output. |
-| `--debug-url-regex=<regex>` | Regex for URL(s) to debug. Can be specified multiple times. |
+| `--debug-url-regex=<regex>` | Regex for URL(s) to debug, matched against a link as written and as an absolute URL. For a matching URL that is not crawled, the debug messages say why. Use with `--debug` or `--debug-log-file`. Can be specified multiple times. |
 | `--result-storage=<val>` | Result storage type. Values: `memory` or `file`. Use `file` for large websites. Default is `memory`. |
 | `--result-storage-dir=<dir>` | Directory for `--result-storage=file`. Default is `tmp/result-storage`. |
 | `--result-storage-compression` | Enable compression for results storage. |

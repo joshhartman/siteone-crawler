@@ -992,6 +992,162 @@ fn a_url_that_was_crawled_after_all_is_not_listed_as_skipped() {
 }
 
 // ---------------------------------------------------------------------------
+// Debug messages (--debug, --debug-log-file, --debug-url-regex)
+// ---------------------------------------------------------------------------
+
+/// Crawls a site whose homepage has one link for most reasons not to follow a link, and returns
+/// the crawler's output. `--output=json`, so that a message on stdout would break the JSON.
+fn debug_crawl(extra: &[&str]) -> std::process::Output {
+    let server = RecordingServer::start(vec![
+        html_route(
+            "/",
+            "<a href='/ok'>1</a><a href='https://other.example/host'>2</a><a href='/private/robots'>3</a>\
+             <a href='/excluded'>4</a><a href='/a/b/c/deep'>5</a><a href='/{template}'>6</a>\
+             <a href='/a-very-long-address-that-is-longer-than-the-limit-of-this-crawl'>7</a>\
+             <a href='/old-name'>8</a>",
+        ),
+        html_route("/ok", "No link"),
+        html_route("/new-name", "No link"),
+        Route {
+            path: "/robots.txt",
+            headers: vec![("Content-Type", "text/plain".to_string())],
+            body: b"User-agent: *\nDisallow: /private/\n".to_vec(),
+        },
+    ]);
+    let url = format!("--url={}", server.url());
+    let mut args = vec![
+        url.as_str(),
+        "--output=json",
+        "--http-cache-dir=",
+        "--hide-progress-bar",
+        "--ignore-regex=/excluded/",
+        "--max-depth=2",
+        "--max-url-length=60",
+        "--transform-url=old-name -> new-name",
+        LOCAL_ANALYZERS,
+    ];
+    args.extend(extra);
+    let output = run_crawler(&args);
+    serde_json::from_slice::<serde_json::Value>(&output.stdout).expect("stdout is pure JSON");
+    output
+}
+
+/// The debug lines of `text` with this category, without their date.
+fn debug_lines<'a>(text: &'a str, category: &str) -> Vec<&'a str> {
+    text.lines()
+        .filter(|line| line.split(" | ").nth(2).map(str::trim) == Some(category))
+        .collect()
+}
+
+#[test]
+fn debug_says_why_the_selected_urls_were_not_crawled() {
+    let output = debug_crawl(&["--debug", "--debug-url-regex=/./"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for (category, url) in [
+        ("ignored-url_not-allowed-host", "https://other.example/host"),
+        ("ignored-url_blocked-by-robots-txt", "/private/robots"),
+        ("ignored-url_excluded", "/excluded"),
+        ("ignored-url_exceeds-max-depth", "/a/b/c/deep"),
+        ("ignored-url_not-resource", "/{template}"),
+        (
+            "ignored-url_too-long",
+            "/a-very-long-address-that-is-longer-than-the-limit-of-this-crawl",
+        ),
+    ] {
+        let lines = debug_lines(&stderr, category);
+        assert_eq!(lines.len(), 1, "{category}: {stderr}");
+        assert!(lines[0].contains(&format!("URL '{url}' ")), "{}", lines[0]);
+    }
+    assert!(!stderr.contains("URL '/ok'"), "a crawled URL is not ignored: {stderr}");
+
+    let robots = debug_lines(&stderr, "robots-txt");
+    assert_eq!(robots.len(), 1, "{stderr}");
+    assert!(robots[0].contains("Disallowed paths: /private/"), "{}", robots[0]);
+    let transformed = debug_lines(&stderr, "http-request-transformation");
+    assert_eq!(transformed.len(), 1, "{stderr}");
+    assert!(
+        transformed[0].contains("/old-name' -> '") && transformed[0].contains("/new-name'"),
+        "{}",
+        transformed[0]
+    );
+}
+
+#[test]
+fn debug_url_regex_selects_by_the_absolute_url_too() {
+    // The address as the page writes it is `/excluded`; the other ignored links do not match.
+    let output = debug_crawl(&["--debug", r"--debug-url-regex=/^http:\/\/127\.0\.0\.1:\d+\/EXCL/i"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let ignored: Vec<&str> = stderr.lines().filter(|line| line.contains("ignored-url_")).collect();
+    assert_eq!(ignored.len(), 1, "{stderr}");
+    assert!(ignored[0].contains("URL '/excluded' "), "{}", ignored[0]);
+
+    // Without a pattern no URL is selected, and the general messages stay.
+    let output = debug_crawl(&["--debug"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("ignored-url_"), "{stderr}");
+    assert_eq!(debug_lines(&stderr, "robots-txt").len(), 1, "{stderr}");
+}
+
+#[test]
+fn debug_log_file_alone_writes_only_to_the_file() {
+    let tmp = TempDir::new("debug-log");
+    let log = tmp.path.join("debug.log");
+    let log_arg = format!("--debug-log-file={}", log.display());
+    let output = debug_crawl(&[&log_arg, "--debug-url-regex=excluded"]);
+    let written = std::fs::read_to_string(&log).expect("the log file");
+    assert_eq!(debug_lines(&written, "ignored-url_excluded").len(), 1, "{written}");
+    assert_eq!(debug_lines(&written, "robots-txt").len(), 1, "{written}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("robots-txt"), "{stderr}");
+
+    // The pattern alone turns nothing on.
+    let output = debug_crawl(&["--debug-url-regex=excluded"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("ignored-url_"), "{stderr}");
+}
+
+#[test]
+fn debug_reports_the_limits_of_the_crawl() {
+    let crawl = |routes: Vec<Route>, limit: &str| {
+        let server = RecordingServer::start(routes);
+        let output = run_crawler(&[
+            &format!("--url={}", server.url()),
+            limit,
+            "--output=json",
+            "--workers=1",
+            "--http-cache-dir=",
+            "--hide-progress-bar",
+            "--ignore-robots-txt",
+            "--debug",
+            "--debug-url-regex=/./",
+            LOCAL_ANALYZERS,
+        ]);
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+
+    let links = "<a href='/a'>A</a><a href='/b'>B</a>";
+    let stderr = crawl(
+        vec![html_route("/", links), html_route("/a", ""), html_route("/b", "")],
+        "--max-visited-urls=2",
+    );
+    assert_eq!(debug_lines(&stderr, "ignored-url_max-urls").len(), 1, "{stderr}");
+
+    // `/one/gone` is a 404; then `/two/gone` has a basename with too many of them. The links of a
+    // page are queued in no fixed order, so the second one is a level deeper than the first.
+    let stderr = crawl(
+        vec![
+            html_route("/", "<a href='/one/gone'>1</a><a href='/next'>2</a>"),
+            html_route("/next", "<a href='/last'>3</a>"),
+            html_route("/last", "<a href='/two/gone'>4</a>"),
+        ],
+        "--max-non200-responses-per-basename=1",
+    );
+    let lines = debug_lines(&stderr, "ignored-url_too-many-non-200-urls-with-same-basename");
+    assert_eq!(lines.len(), 1, "{stderr}");
+    assert!(lines[0].contains("URL '/two/gone' "), "{}", lines[0]);
+}
+
+// ---------------------------------------------------------------------------
 // Machine-readable event stream (--events-file)
 //
 // These run against the built-in server, so they need no network and no fixed delays.

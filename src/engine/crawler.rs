@@ -76,6 +76,7 @@ use crate::analysis::manager::AnalysisManager;
 use crate::content_processor::html_processor::HTML_PAGES_EXTENSIONS;
 use crate::content_processor::manager::ContentProcessorManager;
 use crate::content_processor::xml_processor::XmlProcessor;
+use crate::debugger;
 use crate::engine::fetcher::Fetcher;
 use crate::engine::found_url::UrlSource;
 use crate::engine::found_urls::FoundUrls;
@@ -1228,6 +1229,20 @@ impl Crawler {
             }
 
             let url_for_queue = found_url.url.trim_ascii().to_string();
+            let is_url_for_debug = debugger::is_enabled()
+                && debugger::is_url_selected(&url_for_queue, &source_url.get_full_url(true, false));
+            let debug_ignored = |category: &str, reason: &str| {
+                if is_url_for_debug {
+                    let source = source_url.get_full_url(true, false);
+                    debugger::debug(
+                        &format!("ignored-url_{category}"),
+                        &format!("URL '{url_for_queue}' ignored because {reason}. Found on '{source}'."),
+                        debugger::DEBUG,
+                        None,
+                        None,
+                    );
+                }
+            };
 
             // A scheme mistyped for http(s) cannot be opened: reported as skipped, never resolved or requested
             if crate::engine::found_urls::has_mistyped_http_scheme(&url_for_queue) {
@@ -1250,6 +1265,7 @@ impl Crawler {
                         source_uq_id: source_url_uq_id.to_string(),
                         source_attr: found_url.source as i32,
                     });
+                debug_ignored("mistyped-scheme", "its scheme is mistyped");
                 continue;
             }
 
@@ -1266,6 +1282,7 @@ impl Crawler {
 
             // Skip URLs that are not requestable resources
             if !utils::is_href_for_requestable_resource(&url_for_queue) {
+                debug_ignored("not-resource", "it is not a requestable resource");
                 continue;
             }
             let source_attr = found_url.source as i32;
@@ -1303,6 +1320,13 @@ impl Crawler {
                 && let Some(count) = non200_basenames.get(basename)
                 && *count >= options.max_non200_responses_per_basename
             {
+                debug_ignored(
+                    "too-many-non-200-urls-with-same-basename",
+                    &format!(
+                        "there are too many (>= {}) non-200 URLs with the same basename",
+                        options.max_non200_responses_per_basename
+                    ),
+                );
                 // A page of the site that was never fetched may be live: the crawl did not cover it.
                 let is_page = parsed_url_for_queue
                     .extension
@@ -1328,6 +1352,7 @@ impl Crawler {
             }
 
             if !is_url_on_same_host && !is_url_on_allowed_host {
+                debug_ignored("not-allowed-host", "it is not on an allowed host");
                 if page.collects() {
                     let external = Self::is_external_host(parsed_url_for_queue.host.as_deref(), initial_parsed_url);
                     page.record(
@@ -1361,6 +1386,10 @@ impl Crawler {
                     .as_deref()
                     .unwrap_or(initial_parsed_url.host.as_deref().unwrap_or(""));
                 if !Self::is_url_allowed_by_robots_txt_cached(check_host, &url_for_queue, robots_txt_cache) {
+                    debug_ignored(
+                        "blocked-by-robots-txt",
+                        "it is blocked by the robots.txt of the website",
+                    );
                     if page.collects() {
                         let external = Self::is_external_host(parsed_url_for_queue.host.as_deref(), initial_parsed_url);
                         page.record(
@@ -1390,6 +1419,10 @@ impl Crawler {
             // Build the absolute URL as the queue knows it, and check suitability
             let Some(parsed_url_for_queue) = Self::queue_form(&url_for_queue, source_url, options, initial_parsed_url)
             else {
+                debug_ignored(
+                    "unable-to-build-absolute",
+                    "it is not possible to build its absolute URL",
+                );
                 continue;
             };
 
@@ -1418,6 +1451,18 @@ impl Crawler {
             } else {
                 None
             };
+            match left_out {
+                Some(SkippedReason::ExceedsMaxDepth) => {
+                    debug_ignored("exceeds-max-depth", "it is deeper than --max-depth")
+                }
+                Some(SkippedReason::Excluded) => {
+                    debug_ignored("excluded", "--include-regex or --ignore-regex leaves it out");
+                }
+                Some(SkippedReason::MaxUrls) => {
+                    debug_ignored("max-urls", "--max-visited-urls or --max-queue-length was reached");
+                }
+                _ => {}
+            }
             if let Some(reason) = left_out
                 && !skipped.contains_key(&url_key)
                 && let Some(listed) = LEFT_OUT.iter().position(|left_out| *left_out == reason)
@@ -1444,6 +1489,19 @@ impl Crawler {
                     compiled_ignore_regex,
                     false,
                 );
+            if is_url_for_debug
+                && !suitable
+                && left_out.is_none()
+                && let url_key = Self::compute_url_key(&parsed_url_for_queue)
+                && !queue.contains_key(&url_key)
+                && !visited.contains_key(&url_key)
+            {
+                if parsed_url_for_queue.get_full_url(true, false).len() as i64 > options.max_url_length {
+                    debug_ignored("too-long", "it is longer than --max-url-length");
+                } else if options.crawl_only_html_files() {
+                    debug_ignored("not-html", "only HTML pages are crawled");
+                }
+            }
             if page.collects() {
                 let external = Self::is_external_host(parsed_url_for_queue.host.as_deref(), initial_parsed_url);
                 page.record(
@@ -1941,6 +1999,18 @@ impl Crawler {
             {
                 let body_str = String::from_utf8_lossy(body_bytes);
                 let robots_txt = RobotsTxt::parse(&body_str);
+                if debugger::is_enabled() {
+                    debugger::debug(
+                        "robots-txt",
+                        &format!(
+                            "Loaded robots.txt for domain '{domain}' and port '{port}'. Disallowed paths: {}",
+                            robots_txt.get_disallowed_paths().join(", ")
+                        ),
+                        debugger::DEBUG,
+                        Some(resp.exec_time),
+                        Some(body_bytes.len() as i64),
+                    );
+                }
 
                 if let Ok(st) = self.status.lock() {
                     st.set_robots_txt_content(scheme, domain, port, &body_str);
@@ -1963,6 +2033,19 @@ impl Crawler {
 
         // No valid robots.txt found
         self.robots_txt_cache.insert(cache_key, None);
+        if debugger::is_enabled() {
+            let (answer, time) = match &response {
+                Ok(resp) => (format!("Response code: {}", resp.status_code), Some(resp.exec_time)),
+                Err(error) => (error.to_string(), None),
+            };
+            debugger::debug(
+                "robots-txt",
+                &format!("Unable to load robots.txt for domain '{domain}' and port '{port}'. {answer}"),
+                debugger::NOTICE,
+                time,
+                None,
+            );
+        }
 
         let robots_url = format!("{}://{}:{}/robots.txt", scheme, domain, port);
         let state = self.robots_txt_fetch_state(robots_url, response).await;
@@ -2265,6 +2348,13 @@ impl Crawler {
                 } else {
                     parsed.path().to_string()
                 };
+                debugger::debug(
+                    "http-request-transformation",
+                    &format!("Transformed HTTP request: '{original_url}' -> '{full_url}'"),
+                    debugger::DEBUG,
+                    None,
+                    None,
+                );
                 return (new_host, new_path);
             }
         }

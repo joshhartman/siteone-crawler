@@ -1305,7 +1305,7 @@ impl CoreOptions {
             .collect();
 
         // Configure debugger
-        debugger::set_config(core.debug, core.debug_log_file.as_deref());
+        debugger::set_config(core.debug, core.debug_log_file.as_deref(), &core.debug_url_regex);
 
         Ok(core)
     }
@@ -2520,22 +2520,6 @@ impl CoreOptions {
         self.extra_columns_names_only.iter().any(|name| name == header_name)
     }
 
-    pub fn is_url_selected_for_debug(&self, url: &str) -> bool {
-        if self.debug_url_regex.is_empty() {
-            return false;
-        }
-
-        for regex_str in &self.debug_url_regex {
-            if let Ok(re) = Regex::new(regex_str)
-                && re.is_match(url)
-            {
-                return true;
-            }
-        }
-
-        false
-    }
-
     pub fn crawl_only_html_files(&self) -> bool {
         self.disable_all_assets
             || (self.disable_javascript
@@ -2916,7 +2900,7 @@ pub fn get_options() -> Options {
         vec![
             CrawlerOption::new(
                 "--debug", None, "debug", OptionType::Bool, false,
-                "Activate debug mode.",
+                "Activate debug mode: debug messages are printed to stderr (how robots.txt was loaded, requests changed by --transform-url, and the URLs of --debug-url-regex).",
                 Some("false"), true, false, None,
             ),
             CrawlerOption::new(
@@ -2926,7 +2910,7 @@ pub fn get_options() -> Options {
             ),
             CrawlerOption::new(
                 "--debug-url-regex", None, "debugUrlRegex", OptionType::Regex, true,
-                "Regex for URL(s) to debug. When crawled URL is matched, parsing, URL replacing and other actions are printed to output. Can be specified multiple times.",
+                "Regex for URL(s) to debug, matched against a link as written and as an absolute URL. For a matching URL that is not crawled, the debug messages say why. Use with --debug or --debug-log-file. Can be specified multiple times.",
                 None, true, true, None,
             ),
             CrawlerOption::new(
