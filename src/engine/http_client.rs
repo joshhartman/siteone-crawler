@@ -443,11 +443,12 @@ impl HttpClient {
         self.read_cached(&cache_key).is_some()
     }
 
-    /// Whether a cache file is older than the TTL, so the URL is requested again.
+    /// Whether a cache file is older than the TTL, so the URL is requested again. With a TTL of 0 every
+    /// file is, also one stored just now.
     fn is_cache_file_expired(&self, cache_path: &Path) -> bool {
         self.cache_ttl.is_some_and(|ttl_secs| {
             let modified = cache_path.metadata().and_then(|metadata| metadata.modified());
-            modified.is_ok_and(|modified| modified.elapsed().is_ok_and(|age| age.as_secs() > ttl_secs))
+            ttl_secs == 0 || modified.is_ok_and(|modified| modified.elapsed().is_ok_and(|age| age.as_secs() > ttl_secs))
         })
     }
 
@@ -766,6 +767,9 @@ mod tests {
             |ttl: Option<u64>| HttpClient::new(None, None, None, false, ttl, false).is_cache_file_expired(&path);
         assert!(expired(Some(0)) && expired(Some(30)));
         assert!(!expired(Some(3600)) && !expired(None));
+        file.set_modified(std::time::SystemTime::now()).unwrap();
+        assert!(expired(Some(0)), "a TTL of 0 reuses nothing, however new");
+        assert!(!expired(Some(30)));
     }
 
     #[test]

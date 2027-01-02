@@ -414,9 +414,9 @@ views show what is still broken.
   with exit code 0, a URL without an answer (a refused connection, status -1) with exit code 3 and a
   `runFinished` of outcome `failed` — both are answers.
 - **The HTTP cache**: the child uses the run's cache directory with `--http-cache-ttl=0s`, so it
-  reuses no stored answer that is a second old or older and stores its own (every real request
-  overwrites the stored entry). An answer the child reports as `cached` (an entry written less than a
-  second before) is not a retry: the URL is requested once more with the cache off. A later crawl
+  reuses no stored answer and stores its own (every real request overwrites the stored entry). An
+  answer the child reports as `cached` (an older crawler reuses an entry written less than a second
+  before) is not a retry: the URL is requested once more with the cache off. A later crawl
   with the same settings reads the retried answer from the cache: the key is the request (host,
   port, scheme, URL, method, User-Agent, `Accept`, `Accept-Encoding` and the credentials that were
   sent), not the `Origin` header, so the child's request and the crawl's request for one URL share
@@ -424,7 +424,7 @@ views show what is still broken.
   by `Origin` is stored once per URL, and the last real request wins (`Vary` is not honoured).
   Two exceptions: with
   `--add-random-query-params` no request has the URL of an earlier one, so nothing is reused; and a
-  retry that found an entry less than a second old ran with the cache off and stored nothing, so the
+  retry to which an older crawler gave an entry less than a second old ran with the cache off and stored nothing, so the
   later crawl reuses that entry — a stored 404 or 403 for the cache's lifetime (`--http-cache-ttl`,
   24 h by default); stored 429, 500, 502 and 503 answers and failed requests are never reused. (A
   test pins the page and the image: the retried 200 is read from the cache without a request.)
