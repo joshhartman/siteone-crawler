@@ -863,8 +863,6 @@ impl Crawler {
             Self::add_redirect_location_to_queue_if_suitable(
                 &redirect_location,
                 &parsed_url_uq_id,
-                scheme,
-                &host_and_port,
                 &parsed_url,
                 options,
                 queue,
@@ -1812,8 +1810,6 @@ impl Crawler {
     fn add_redirect_location_to_queue_if_suitable(
         redirect_location: &str,
         source_uq_id: &str,
-        scheme: &str,
-        host_and_port: &str,
         source_url: &ParsedUrl,
         options: &Arc<CoreOptions>,
         queue: &Arc<DashMap<String, QueueEntry>>,
@@ -1827,20 +1823,9 @@ impl Crawler {
         listed_redirects: Option<u8>,
         page: &mut PageLinks,
     ) {
-        let redirect_url = if redirect_location.starts_with("//") {
-            format!("{}:{}", scheme, redirect_location)
-        } else if redirect_location.starts_with('/') {
-            format!("{}://{}{}", scheme, host_and_port, redirect_location)
-        } else if redirect_location.starts_with("http://") || redirect_location.starts_with("https://") {
-            redirect_location.to_string()
-        } else {
-            format!(
-                "{}://{}{}/{}",
-                scheme, host_and_port, source_url.path, redirect_location
-            )
+        let Some(parsed_redirect_url) = source_url.redirect_target(redirect_location) else {
+            return;
         };
-
-        let parsed_redirect_url = ParsedUrl::parse(&redirect_url, Some(source_url));
         if page.collects() {
             let external = Self::is_external_host(parsed_redirect_url.host.as_deref(), initial_parsed_url);
             page.record(

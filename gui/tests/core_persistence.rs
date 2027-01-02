@@ -372,9 +372,22 @@ fn without_a_profile_no_credentials_wait_for_the_next_url() {
     assert_eq!(app.secrets.get("--ai-api-key"), Some("ai-key"), "not for a site");
     assert!(has_toast(&app, Tone::Warning, "were not restored"));
 
-    // A list names the site itself, and it is restored with the credentials.
+    // A list is restored, but it may start at another site by then.
     let dir = tempfile::tempdir().expect("temp dir");
     let mut app = working_on(dir.path(), "", false);
+    let list = Value::Text("pages.txt".to_string());
+    app.session.config.values.insert("--url-list".to_string(), list.clone());
+    app.flush();
+    let app = restart(app);
+    assert_eq!(app.session.config.values.get("--url-list"), Some(&list));
+    assert_eq!(sent(&app), Vec::<String>::new());
+    assert!(has_toast(&app, Tone::Warning, "were not restored"));
+}
+
+#[test]
+fn credentials_for_the_url_are_restored_also_with_a_list() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut app = working_on(dir.path(), SHOP, true);
     let list = Value::Text("pages.txt".to_string());
     app.session.config.values.insert("--url-list".to_string(), list);
     app.flush();
@@ -420,4 +433,32 @@ fn a_half_written_session_restores_no_credentials() {
     let schema = OptionSchema::load();
     let (loaded, _) = Session::load(&app.paths, &schema);
     assert_eq!(loaded.value.credentials_for, None);
+}
+
+#[test]
+fn a_session_file_that_cannot_be_written_keeps_its_credentials() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut app = working_on(dir.path(), SHOP, true);
+    app.flush();
+    // The file still says that the stored credentials are for the shop: those of the new site must
+    // not take their place. (A folder where the file goes makes the write fail.)
+    let file = app.paths.session_file();
+    let committed = std::fs::read(&file).expect("session");
+    std::fs::remove_file(&file).expect("removed");
+    std::fs::create_dir_all(file.join("blocker")).expect("blocking folder");
+    app.session.config.url = "https://other.example/".to_string();
+    app.secrets.set("--http-auth", "user:other");
+    app.flush();
+    assert_eq!(stored(&app).as_deref(), Some("user:site"));
+    assert!(has_toast(
+        &app,
+        Tone::Danger,
+        "The working configuration could not be saved"
+    ));
+
+    std::fs::remove_dir_all(&file).expect("unblocked");
+    std::fs::write(&file, committed).expect("written");
+    let app = restart(app);
+    assert_eq!(app.session.config.url, SHOP);
+    assert_eq!(sent(&app), ["site", "site"]);
 }

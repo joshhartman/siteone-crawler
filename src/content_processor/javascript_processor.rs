@@ -391,11 +391,11 @@ impl ContentProcessor for JavaScriptProcessor {
         content: &mut String,
         content_type: ContentTypeId,
         _url: &ParsedUrl,
-        remove_unwanted_code: bool,
+        _remove_unwanted_code: bool,
     ) {
-        // Replace crossorigin keyword (case-insensitive), except in the tags the HtmlProcessor has left it in
+        // Replace crossorigin keyword (case-insensitive), except in the tags of a page that need it
         if RE_CROSSORIGIN.is_match(content) {
-            let kept = if content_type == ContentTypeId::Html && remove_unwanted_code {
+            let kept = if content_type == ContentTypeId::Html {
                 tags_that_need_crossorigin(content)
             } else {
                 Vec::new()

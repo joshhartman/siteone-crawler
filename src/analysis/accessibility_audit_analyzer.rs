@@ -329,14 +329,13 @@ fn is_asked(url: &VisitedUrl) -> bool {
 }
 
 /// Where a redirect leads.
-fn redirect_target(status: &Status, url: &VisitedUrl) -> Option<url::Url> {
+fn redirect_target(status: &Status, url: &VisitedUrl) -> Option<String> {
     if !(300..400).contains(&url.status_code) {
         return None;
     }
     let headers = status.get_url_headers(&url.uq_id)?;
-    let mut target = url::Url::parse(&url.url).ok()?.join(headers.get("location")?).ok()?;
-    target.set_fragment(None);
-    Some(target)
+    let target = ParsedUrl::parse(&url.url, None).redirect_target(headers.get("location")?)?;
+    Some(target.get_full_url(true, false))
 }
 
 /// The addresses the user asked for, by the id of the URL they lead to: themselves, or the end of

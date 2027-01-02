@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::config::{CrawlConfig, Value, complete_url};
+use super::config::{CrawlConfig, complete_url};
 use super::paths::AppPaths;
 use super::schema::OptionSchema;
 use super::secrets::{SESSION_SCOPE, stable_hash};
@@ -151,19 +151,13 @@ pub struct Session {
     pub credentials_for: Option<String>,
 }
 
-/// Where a crawl of `config` starts and sends its request credentials: the origin of the URL, or
-/// without one the file of `--url-list`. As a hash, because the session file never holds the URL.
+/// Where a crawl of `config` starts and sends its request credentials: the origin of the URL. As a
+/// hash, because the session file never holds the URL. `None` without a URL, also with `--url-list`:
+/// such a crawl starts at the first URL in the file, which can change at any time.
 pub fn destination(config: &CrawlConfig) -> Option<String> {
     let url = complete_url(&config.url);
-    let start = if !url.is_empty() {
-        let parsed = url::Url::parse(&url).ok().filter(|url| url.has_host())?;
-        parsed.origin().ascii_serialization()
-    } else if let Some(Value::Text(list)) = config.values.get("--url-list") {
-        format!("list {list}")
-    } else {
-        return None;
-    };
-    Some(format!("{:016x}", stable_hash(&start)))
+    let parsed = url::Url::parse(&url).ok().filter(|url| url.has_host())?;
+    Some(format!("{:016x}", stable_hash(&parsed.origin().ascii_serialization())))
 }
 
 impl Session {
@@ -285,7 +279,7 @@ mod tests {
     }
 
     #[test]
-    fn a_destination_is_an_origin_or_a_list() {
+    fn a_destination_is_the_origin_of_the_url() {
         let of = |url: &str| destination(&CrawlConfig::new(url));
         assert_eq!(of("https://example.com/a?b"), of(" example.com "));
         for other in [
@@ -297,11 +291,9 @@ mod tests {
         }
         assert_eq!((of(""), of("https://")), (None, None));
         let mut list = CrawlConfig::new("");
-        let file = |name: &str| Value::Text(name.to_string());
-        list.values.insert("--url-list".to_string(), file("a.txt"));
-        let a = destination(&list);
-        list.values.insert("--url-list".to_string(), file("b.txt"));
-        assert!(a.is_some() && a != destination(&list));
+        let file = Value::Text("a.txt".to_string());
+        list.values.insert("--url-list".to_string(), file);
+        assert_eq!(destination(&list), None, "the file can change");
         // The URL is where a crawl with both starts.
         list.url = "https://example.com/".to_string();
         assert_eq!(destination(&list), of("https://example.com/"));

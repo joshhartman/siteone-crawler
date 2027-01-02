@@ -205,7 +205,8 @@ impl Previous {
 
     /// The newest report in a directory that covers what a scan checked, or else a part of it: the
     /// repair of a few pages, or a scan of the documents, says nothing about the rest of the site. One
-    /// for the same standard and rules comes first, because only its score can be compared.
+    /// for the same standard and rules comes first, and of these one that covers little else, because
+    /// only its score can be compared.
     /// `checked` are the addresses of the pages, or of the documents when no pages were asked for.
     pub fn find(
         directory: &Path,
@@ -225,13 +226,14 @@ impl Previous {
         let mut best = None;
         let mut best_rank = (false, 0);
         for earlier in covering.take(MAX_REPORTS) {
-            let both = earlier.checked(selection.scope).intersection(checked).count();
+            let before = earlier.checked(selection.scope);
+            let both = before.intersection(checked).count();
             let same = !earlier.ran_other_checks(selection);
-            // Beyond most of the pages, the newer one is better.
-            let most = are_most(both, checked.len());
-            if most && same {
+            if same && cover_the_same(both, before.len(), checked.len()) {
                 return Some(earlier);
             }
+            // Beyond most of the pages, the newer one is better.
+            let most = are_most(both, checked.len());
             let rank = (same, if most { checked.len() } else { both });
             if both > 0 && rank > best_rank {
                 best_rank = rank;
@@ -590,6 +592,11 @@ fn are_most(some: usize, all: usize) -> bool {
     some > 0 && some * 5 >= all * 4
 }
 
+/// Whether two scans with `both` pages in common cover the same, so that their scores can be compared.
+fn cover_the_same(both: usize, before: usize, now: usize) -> bool {
+    are_most(both, before.max(now))
+}
+
 fn is_other_choice(a: &Selection, b: &Selection) -> bool {
     (a.scope, &a.checks, &a.ignore) != (b.scope, &b.checks, &b.ignore)
 }
@@ -610,7 +617,7 @@ fn difference(
         return Some("That scan ran other checks.".to_string());
     }
     let both = before.intersection(now).count();
-    (!are_most(both, before.len().max(now.len()))).then(|| {
+    (!cover_the_same(both, before.len(), now.len())).then(|| {
         format!(
             "That report covers {}, this one {}, and {both} of them are the same.",
             plural(before.len(), noun),
@@ -1350,6 +1357,39 @@ mod tests {
         std::fs::write(dir.path().join("accessibility.x.2026-11-01.json"), json).unwrap();
         let found = Previous::find(dir.path(), "x", &Selection::default(), false, &two);
         assert_eq!(found.unwrap().generated_at, "both");
+    }
+
+    #[test]
+    fn the_report_whose_score_can_be_compared_is_found_behind_a_broader_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let scan = |date: &str, pages: usize| Input {
+            generated_at: date.to_string(),
+            ..input((0..pages).map(|_| page("a", Vec::new())).collect())
+        };
+        let write = |date: &str, pages: usize| {
+            let json = serde_json::to_string(&AccessibilityDoc::build(scan(date, pages))).unwrap();
+            std::fs::write(dir.path().join(format!("accessibility.x.{date}.json")), json).unwrap();
+        };
+        let compare = || {
+            let now = scan("now", 10);
+            let checked = now.pages.iter().map(|(url, _)| url.as_str()).collect();
+            let previous = Previous::find(dir.path(), "x", &now.selection, false, &checked);
+            assert!(previous.is_some());
+            AccessibilityDoc::build(Input { previous, ..now }).comparison.unwrap()
+        };
+
+        // Only the broader one exists: it is used, and the report says what differs.
+        write("2026-12-02", 100);
+        let broader = compare();
+        assert_eq!(broader.previous_date, "2026-12-02");
+        assert_eq!(broader.previous_score, None);
+        let difference = broader.difference.unwrap();
+        assert!(difference.contains("100 pages"), "{difference}");
+
+        write("2026-12-01", 10);
+        let same = compare();
+        assert_eq!((same.previous_date.as_str(), same.difference), ("2026-12-01", None));
+        assert!(same.previous_score.is_some());
     }
 
     #[test]

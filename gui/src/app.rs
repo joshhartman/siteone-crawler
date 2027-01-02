@@ -615,7 +615,7 @@ impl App {
         }
         if dropped {
             self.toasts.warning(
-                "The website password and headers of the last session were not restored, because the URL they were for is not kept.",
+                "The website password and headers of the last session were not restored, because the site they were for is not kept.",
             );
         }
     }
@@ -1263,10 +1263,10 @@ impl App {
     }
 }
 
-/// Writes the working configuration and its secrets (session scope). Both parts are written even
-/// when one fails; a failure fails the whole value, which is then written again whole. The file says
-/// what the credentials are for only once both parts are stored, so that a restart after half a write
-/// does not take old ones for those of the new site.
+/// Writes the working configuration and its secrets (session scope). A failure fails the whole value,
+/// which is then written again whole. The file says what the credentials are for only once both parts
+/// are stored, and the credentials are written only once the file no longer says it: a restart after
+/// half a write never takes those of one site for those of another.
 fn store_session(
     paths: &AppPaths,
     schema: &OptionSchema,
@@ -1282,18 +1282,12 @@ fn store_session(
             .save(paths, schema)
             .map_err(|error| format!("The working configuration could not be saved: {error}."))
     };
-    let file = save(&session);
-    let stored = secrets
+    save(&session)?;
+    secrets
         .save(store, SESSION_SCOPE, schema.secret_options())
-        .map_err(|error| format!("Passwords could not be saved: {error}."));
-    match (file, stored) {
-        (Ok(()), Ok(())) => {
-            session.credentials_for = profiles::destination(&session.config);
-            save(&session)
-        }
-        (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
-        (Err(file), Err(stored)) => Err(format!("{file} {stored}")),
-    }
+        .map_err(|error| format!("Passwords could not be saved: {error}."))?;
+    session.credentials_for = profiles::destination(&session.config);
+    save(&session)
 }
 
 fn store_settings(paths: &AppPaths, settings: &Settings) -> Result<(), String> {

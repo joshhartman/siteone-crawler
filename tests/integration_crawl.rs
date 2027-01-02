@@ -921,6 +921,10 @@ fn an_audit_follows_the_redirects_of_listed_urls_beyond_the_url_limit() {
             redirect_route("/r4", "/r5"),
             redirect_route("/r5", "/r6"),
             redirect_route("/r6", "/r7"),
+            html_route("/guide/new", "A sibling"),
+            redirect_route("/guide/sibling", "new"),
+            redirect_route("/guide/parent", "../canonical"),
+            redirect_route("/guide/query", "?page=2"),
         ])
     };
     let audit = |listed: &[&str], limit: usize| crawl_list(&site(), listed, limit, true);
@@ -935,6 +939,9 @@ fn an_audit_follows_the_redirects_of_listed_urls_beyond_the_url_limit() {
         ["/r0", "/r1", "/r2", "/r3", "/r4", "/r5"],
         "at most 5 redirects"
     );
+    assert_eq!(audit(&["guide/sibling"], 1), ["/guide/new", "/guide/sibling"]);
+    assert_eq!(audit(&["guide/parent"], 1), ["/canonical", "/guide/parent"]);
+    assert_eq!(audit(&["guide/query"], 1), ["/guide/query", "/guide/query?page=2"]);
     assert_eq!(audit(&["outside"], 1), ["/outside"]);
     assert!(elsewhere.requests().is_empty(), "not a part of the site");
 
@@ -3973,40 +3980,46 @@ fn offline_export_removes_integrity_of_downloaded_files() {
     std::fs::write(site.join("fonts/x.woff2"), "FONT").expect("font");
     std::fs::write(site.join("app.js"), "var a = 1;").expect("js");
     std::fs::write(site.join("local.js"), "var b = 1;").expect("js");
-    let export = tmp.path.join("export");
-
-    let output = run_crawler(&[
-        NO_CONFIG_FILE,
-        &format!("--url=http://site.test:{port}/"),
-        &format!("--resolve=site.test:{port}:127.0.0.1"),
-        &format!("--resolve=cdn.test:{port}:127.0.0.1"),
-        "--allowed-domain-for-external-files=cdn.test",
-        LOCAL_ANALYZERS,
-        "--http-cache-dir=",
-        &format!("--offline-export-dir={}", export.display()),
-    ]);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let css = std::fs::read_to_string(export.join("_cdn.test/style.css")).expect("the CDN stylesheet");
-    assert!(
-        css.contains("url(fonts/x.woff2)"),
-        "the export rewrites the file: {css}"
-    );
-    let index = std::fs::read_to_string(export.join("index.html")).expect("index.html");
-    for expected in [
-        r#"href="_cdn.test/style.css""#,
-        r#"src="_cdn.test/app.js""#,
-        r#"href="http://remote.test/remote.css" integrity="sha384-remote" crossorigin="anonymous">"#,
-        "<script src=local.js defer>",
+    for (remove_unwanted_code, local_script) in [
+        (1, "<script src=local.js defer>"),
+        (0, "<script src=local.js _SiteOne_CO_ defer>"),
     ] {
-        assert!(index.contains(expected), "missing {expected} in {index}");
+        let export = tmp.path.join(format!("export-{remove_unwanted_code}"));
+        let output = run_crawler(&[
+            NO_CONFIG_FILE,
+            &format!("--url=http://site.test:{port}/"),
+            &format!("--resolve=site.test:{port}:127.0.0.1"),
+            &format!("--resolve=cdn.test:{port}:127.0.0.1"),
+            "--allowed-domain-for-external-files=cdn.test",
+            LOCAL_ANALYZERS,
+            "--http-cache-dir=",
+            &format!("--offline-export-dir={}", export.display()),
+            &format!("--offline-export-remove-unwanted-code={remove_unwanted_code}"),
+        ]);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let css = std::fs::read_to_string(export.join("_cdn.test/style.css")).expect("the CDN stylesheet");
+        assert!(
+            css.contains("url(fonts/x.woff2)"),
+            "the export rewrites the file: {css}"
+        );
+        let index = std::fs::read_to_string(export.join("index.html")).expect("index.html");
+        for expected in [
+            r#"href="_cdn.test/style.css""#,
+            r#"src="_cdn.test/app.js""#,
+            r#"href="http://remote.test/remote.css" integrity="sha384-remote" crossorigin="anonymous">"#,
+            local_script,
+        ] {
+            assert!(index.contains(expected), "missing {expected} in {index}");
+        }
+        assert_eq!(index.matches("integrity").count(), 1, "{index}");
+        assert_eq!(index.matches("crossorigin").count(), 1, "{index}");
     }
-    assert_eq!(index.matches("integrity").count(), 1, "{index}");
 }
 
 /// #109: an image's attribute text is one attribute value (nothing in it is crawled or rewritten),

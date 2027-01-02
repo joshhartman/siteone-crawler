@@ -427,6 +427,17 @@ impl ParsedUrl {
         )
     }
 
+    /// Where a redirect from this absolute URL with this `Location` leads, without the fragment. `None`
+    /// when that is not a web address.
+    pub fn redirect_target(&self, location: &str) -> Option<ParsedUrl> {
+        let mut target = url::Url::parse(&self.get_full_url(true, false))
+            .ok()?
+            .join(location)
+            .ok()?;
+        target.set_fragment(None);
+        matches!(target.scheme(), "http" | "https").then(|| Self::parse(target.as_str(), None))
+    }
+
     pub fn is_https(&self) -> bool {
         self.scheme.as_deref() == Some("https")
     }
@@ -617,6 +628,27 @@ mod tests {
         let base_root = ParsedUrl::parse("https://example.com/page.htm", None);
         let rel_root = ParsedUrl::parse("x.js", Some(&base_root));
         assert_eq!(rel_root.path, "/x.js");
+    }
+
+    #[test]
+    fn a_redirect_leads_where_the_browser_goes() {
+        let source = ParsedUrl::parse("http://example.com:8080/guide/old.pdf?a=1", None);
+        for (location, expected) in [
+            ("/new.pdf#page=2", "http://example.com:8080/new.pdf"),
+            ("new.pdf", "http://example.com:8080/guide/new.pdf"),
+            ("./new.pdf", "http://example.com:8080/guide/new.pdf"),
+            ("../new.pdf", "http://example.com:8080/new.pdf"),
+            ("?a=2", "http://example.com:8080/guide/old.pdf?a=2"),
+            ("a b.pdf", "http://example.com:8080/guide/a%20b.pdf"),
+            ("//other.example/x", "http://other.example/x"),
+            ("HTTPS://Other.example:443", "https://other.example/"),
+        ] {
+            let target = source.redirect_target(location).expect(location);
+            assert_eq!(target.get_full_url(true, true), expected, "{location}");
+        }
+        for location in ["mailto:info@example.com", "ftp://example.com/x", "http://"] {
+            assert!(source.redirect_target(location).is_none(), "{location}");
+        }
     }
 
     #[test]

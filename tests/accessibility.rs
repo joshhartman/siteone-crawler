@@ -299,10 +299,8 @@ fn every_example_of_the_guide_is_right_about_its_rule() {
     );
 }
 
-/// A check of some addresses again, as the app does it: the limit is the number of addresses.
-#[test]
-#[ignore = "needs a browser"]
-fn listed_addresses_are_checked_where_they_redirect_to() {
+/// A PDF document with an empty page.
+fn empty_pdf() -> Vec<u8> {
     let mut pdf = lopdf::Document::with_version("1.7");
     let pages = pdf.new_object_id();
     let first = pdf.add_object(lopdf::dictionary! { "Type" => "Page", "Parent" => pages });
@@ -312,43 +310,73 @@ fn listed_addresses_are_checked_where_they_redirect_to() {
     pdf.trailer.set("Root", catalog);
     let mut bytes = Vec::new();
     pdf.save_to(&mut bytes).unwrap();
+    bytes
+}
 
-    let moved = |path: &'static str, to: &str| common::Route {
+fn moved(path: &'static str, to: &str) -> common::Route {
+    common::Route {
         path,
         headers: vec![("Status", "301 Moved".to_string()), ("Location", to.to_string())],
         body: Vec::new(),
-    };
-    let found = |path: &'static str, kind: &str, body: Vec<u8>| common::Route {
+    }
+}
+
+fn found(path: &'static str, kind: &str, body: Vec<u8>) -> common::Route {
+    common::Route {
         path,
         headers: vec![("Content-Type", kind.to_string())],
         body,
-    };
-    let server = common::RecordingServer::start(vec![
-        moved("/moved", "/page.html"),
-        moved("/moved.pdf", "/new.pdf"),
-        found("/page.html", "text/html", page("<p>Text</p>").into_bytes()),
-        found("/new.pdf", "application/pdf", bytes),
-    ]);
+    }
+}
+
+/// The report of a check of some addresses again, as the app does it: the limit is the number of
+/// addresses.
+fn check_again(urls: &[String], scope: &str) -> Value {
     let out = tempfile::tempdir().unwrap();
     let list = out.path().join("urls.txt");
-    let url = |path: &str| format!("{}{path}", server.url());
-    std::fs::write(&list, [url("moved"), url("moved.pdf")].join("\n")).unwrap();
+    std::fs::write(&list, urls.join("\n")).unwrap();
     let output = Command::new(common::binary_path())
         .args([common::NO_CONFIG_FILE, "--accessibility-audit", "--http-cache-dir="])
         .args(["--output-html-report=", "--output-json-file=", "--output-text-file="])
-        .args(["--max-visited-urls=2", "--ignore-robots-txt"])
+        .arg("--ignore-robots-txt")
+        .arg(format!("--max-visited-urls={}", urls.len()))
+        .arg(format!("--accessibility-scope={scope}"))
         .arg(format!("--url-list={}", list.display()))
         .arg(format!("--accessibility-report-dir={}", out.path().display()))
         .output()
         .unwrap();
-    let files = std::fs::read_dir(out.path())
+    let mut files = std::fs::read_dir(out.path())
         .unwrap()
         .map(|entry| entry.unwrap().path());
-    let json = files
-        .into_iter()
-        .find(|path| path.extension().is_some_and(|e| e == "json"));
+    let json = files.find(|path| path.extension().is_some_and(|e| e == "json"));
     let json = json.unwrap_or_else(|| panic!("no report: {}", String::from_utf8_lossy(&output.stdout)));
-    let report: Value = serde_json::from_str(&std::fs::read_to_string(json).unwrap()).unwrap();
+    serde_json::from_str(&std::fs::read_to_string(json).unwrap()).unwrap()
+}
+
+#[test]
+fn a_listed_document_is_checked_where_a_relative_redirect_leads() {
+    let server = common::RecordingServer::start(vec![
+        moved("/guide/old.pdf", "new.pdf#page=1"),
+        found("/guide/new.pdf", "application/pdf", empty_pdf()),
+    ]);
+    let url = |path: &str| format!("{}{path}", server.url());
+    let report = check_again(&[url("guide/old.pdf")], "documents");
+    assert_eq!(report["documents"][0]["url"], url("guide/new.pdf"), "{report}");
+    assert_eq!(report["documents"][0]["redirectedFrom"][0], url("guide/old.pdf"));
+    assert_eq!(report["coverage"]["askedChecked"], 1);
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn listed_addresses_are_checked_where_they_redirect_to() {
+    let server = common::RecordingServer::start(vec![
+        moved("/moved", "/page.html"),
+        moved("/moved.pdf", "/new.pdf"),
+        found("/page.html", "text/html", page("<p>Text</p>").into_bytes()),
+        found("/new.pdf", "application/pdf", empty_pdf()),
+    ]);
+    let url = |path: &str| format!("{}{path}", server.url());
+    let report = check_again(&[url("moved"), url("moved.pdf")], "all");
     assert_eq!(report["pages"].as_array().unwrap().len(), 1, "{}", report["pages"]);
     assert_eq!(report["pages"][0]["url"], url("page.html"));
     assert_eq!(report["pages"][0]["error"], Value::Null);
