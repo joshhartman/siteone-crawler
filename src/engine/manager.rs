@@ -971,6 +971,7 @@ impl Manager {
             if let Some(ref content) = html_report_content {
                 mailer.set_html_report_content(content.clone());
             }
+            mailer.crawler_interrupted = crawler.was_interrupted();
             if mailer.should_be_activated() {
                 exporters.push(Box::new(mailer));
             }

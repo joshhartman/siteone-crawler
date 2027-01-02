@@ -1506,6 +1506,77 @@ fn control_stdin_stops_the_crawl_but_keeps_the_reports() {
     assert_eq!(last["interrupted"], true);
 }
 
+/// A crawl that was interrupted sends no e-mail: its report covers only a part of the site. A crawl
+/// that runs to its end does contact the SMTP server, so the silence is not just a missing setup.
+#[test]
+fn an_interrupted_crawl_sends_no_email() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let tmp = TempDir::new("mail-interrupted");
+    let site = tmp.path.join("site");
+    write_site(&site, 20);
+    let server = LocalServer::start(&site);
+
+    // Counts the connections and closes them at once, which fails the delivery but not the crawl.
+    let smtp = std::net::TcpListener::bind("127.0.0.1:0").expect("SMTP port");
+    let port = smtp.local_addr().expect("address").port();
+    let connections = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&connections);
+    std::thread::spawn(move || {
+        for _ in smtp.incoming().flatten() {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    let crawl = |name: &str, extra: &[&str], interrupt: bool| {
+        let events = tmp.path.join(name);
+        let mut child = Command::new(env!("CARGO_BIN_EXE_siteone-crawler"))
+            .args([
+                NO_CONFIG_FILE,
+                &format!("--url={}", server.url()),
+                "--workers=1",
+                LOCAL_ANALYZERS,
+                "--http-cache-dir=",
+                "--control-stdin",
+                "--mail-to=reports@example.com",
+                "--mail-smtp-host=127.0.0.1",
+                &format!("--mail-smtp-port={port}"),
+                &format!("--events-file={}", events.display()),
+            ])
+            .args(extra)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("crawler starts");
+        let mut stdin = child.stdin.take().expect("stdin is piped");
+        if interrupt {
+            let first_page_done = (0..300).any(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                std::fs::read_to_string(&events).is_ok_and(|text| text.contains(r#""type":"url""#))
+            });
+            assert!(first_page_done, "the first crawled page is reported");
+            writeln!(stdin, "stop").expect("stop is accepted");
+            stdin.flush().ok();
+        }
+        let status = child.wait().expect("crawler exits");
+        drop(stdin);
+        assert_eq!(status.code(), Some(0), "{name}");
+        let text = std::fs::read_to_string(&events).expect("the event file exists");
+        assert_eq!(text.contains(r#""outcome":"cancelled""#), interrupt, "{name}");
+    };
+
+    // One request per second keeps most of the site queued when `stop` arrives.
+    crawl("interrupted.ndjson", &["--max-reqs-per-sec=1"], true);
+    assert_eq!(connections.load(Ordering::SeqCst), 0, "no e-mail after an interruption");
+
+    crawl("finished.ndjson", &["--single-page"], false);
+    assert!(connections.load(Ordering::SeqCst) > 0, "a finished crawl is e-mailed");
+}
+
 /// `cached` says the body came from the local HTTP cache (`--http-cache-dir`), not merely that
 /// the server sent caching headers.
 #[test]

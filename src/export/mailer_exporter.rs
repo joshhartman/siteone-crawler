@@ -3,8 +3,6 @@
 //
 // Sends crawl report via SMTP email using the lettre crate.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use lettre::message::{Attachment, MultiPart, SinglePart, header::ContentType};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{Message, SmtpTransport, Transport};
@@ -14,17 +12,6 @@ use crate::export::exporter::Exporter;
 use crate::output::output::Output;
 use crate::result::status::Status;
 use crate::version;
-
-/// Global flag to prevent sending emails when crawler is interrupted (CTRL+C).
-static CRAWLER_INTERRUPTED: AtomicBool = AtomicBool::new(false);
-
-pub fn set_crawler_interrupted(interrupted: bool) {
-    CRAWLER_INTERRUPTED.store(interrupted, Ordering::SeqCst);
-}
-
-pub fn is_crawler_interrupted() -> bool {
-    CRAWLER_INTERRUPTED.load(Ordering::SeqCst)
-}
 
 pub struct MailerExporter {
     /// Recipient email addresses (--mail-to, can be multiple)
@@ -47,6 +34,8 @@ pub struct MailerExporter {
     pub initial_host: Option<String>,
     /// HTML report content to attach (set before export)
     pub html_report_content: Option<String>,
+    /// The crawl was interrupted (Ctrl+C or `stop`): no email is sent, as the report is incomplete
+    pub crawler_interrupted: bool,
 }
 
 impl MailerExporter {
@@ -73,6 +62,7 @@ impl MailerExporter {
             mail_subject_template,
             initial_host,
             html_report_content: None,
+            crawler_interrupted: false,
         }
     }
 
@@ -243,7 +233,7 @@ impl Exporter for MailerExporter {
 
     fn export(&mut self, status: &Status, _output: &dyn Output) -> CrawlerResult<()> {
         // Do not send emails if crawler was interrupted
-        if is_crawler_interrupted() {
+        if self.crawler_interrupted {
             return Ok(());
         }
 
