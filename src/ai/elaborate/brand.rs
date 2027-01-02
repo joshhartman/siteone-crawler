@@ -250,7 +250,6 @@ fn footer_org(doc: &Html) -> Option<String> {
         }
     }
     for phrase in [
-        ". ",
         "  ",
         "All rights",
         "all rights",
@@ -264,12 +263,35 @@ fn footer_org(doc: &Html) -> Option<String> {
             end = end.min(i);
         }
     }
-    let name = s[..end].trim().trim_end_matches([',', '.', '·', '|']).trim();
+    let name = &s[..sentence_end(&s[..end])];
+    let mut name = name.trim().trim_end_matches([',', '.', '·', '|']).trim_end();
+    if ends_with_dotted_form(name) && s[name.len()..].starts_with('.') {
+        name = &s[..name.len() + 1];
+    }
     if (2..=60).contains(&name.chars().count()) && name.chars().any(|c| c.is_alphabetic()) {
         Some(name.to_string())
     } else {
         None
     }
+}
+
+/// Where the first sentence of `text` ends: at ". ", but not after an abbreviation that belongs to
+/// the name ("Dr. Max", "Acme spol. s r.o."). A dotted legal form ("s.r.o.") does end the name.
+fn sentence_end(text: &str) -> usize {
+    const ABBREVIATIONS: [&str; 7] = ["dr", "st", "mr", "mrs", "ms", "prof", "spol"];
+    text.match_indices(". ")
+        .map(|(at, _)| at)
+        .find(|at| {
+            let word = text[..*at].rsplit(' ').next().unwrap_or_default().to_lowercase();
+            !ABBREVIATIONS.contains(&word.as_str())
+        })
+        .unwrap_or(text.len())
+}
+
+/// Whether the last word is a dotted abbreviation without its final dot ("s.r.o", "a.s", "S.p.A").
+fn ends_with_dotted_form(name: &str) -> bool {
+    let word = name.rsplit(' ').next().unwrap_or_default();
+    word.contains('.') && word.split('.').all(|part| (1..=2).contains(&part.chars().count()))
 }
 
 /// Count the delimited <title> segments (prefix before the first separator, suffix after the last)
@@ -386,8 +408,7 @@ mod tests {
                 "Copyright © 2019–2026 Studio Nord s.r.o. Všechna práva vyhrazena.",
             ),
         )];
-        // The legal-form abbreviation's trailing dot is trimmed at the sentence stop, consistently.
-        assert_eq!(detect(&samples, "studionord.example"), "Studio Nord s.r.o");
+        assert_eq!(detect(&samples, "studionord.example"), "Studio Nord s.r.o.");
     }
 
     #[test]
@@ -416,5 +437,21 @@ mod tests {
             r#"<html><body><footer>© 2020 - 2026 Beta Widgets Ltd. All rights reserved.</footer></body></html>"#,
         );
         assert_eq!(footer_org(&doc).as_deref(), Some("Beta Widgets Ltd"));
+    }
+
+    #[test]
+    fn footer_org_keeps_abbreviations_of_the_name() {
+        for (footer, expected) in [
+            ("© 2020–2026 Acme s.r.o. All rights reserved.", "Acme s.r.o."),
+            ("© 2026 Acme, a.s.", "Acme, a.s."),
+            ("© 2026 Acme spol. s r.o. Made with care.", "Acme spol. s r.o."),
+            ("© 2026 Dr. Max", "Dr. Max"),
+            ("© 2026 Dr. Max. Made with care.", "Dr. Max"),
+            ("© 2026 IBM. Made with care.", "IBM"),
+            ("© 2026 acme.com. Made with care.", "acme.com"),
+        ] {
+            let doc = Html::parse_document(&format!("<html><body><footer>{footer}</footer></body></html>"));
+            assert_eq!(footer_org(&doc).as_deref(), Some(expected), "{footer}");
+        }
     }
 }
