@@ -256,7 +256,7 @@ after the crawl (`backend/link_check.rs`, no egui; workers + `mpsc` + waker like
   as `<link href>` counts as a file.
 - **One check per link**: one `GET` following at most 10 redirects (the chain is that one check).
   Headers: a User-Agent — the run's `--user-agent` with its trailing-`!` rule, else a current desktop
-  Chrome string plus `(SiteOne-Crawler)` —, `Accept: text/html,*/*` and the `Sec-Fetch-*` headers of a browser
+  Chrome string plus `(SiteOne)` —, `Accept: text/html,*/*` and the `Sec-Fetch-*` headers of a browser
   that opens a link (Facebook answers a Chrome User-Agent without them with 400). Never the site's
   `--http-auth`, `--header` values or cookies. Cookies that the link's own answers set are sent while
   its redirects are followed (a site that signs visitors in as guests redirects in a loop without

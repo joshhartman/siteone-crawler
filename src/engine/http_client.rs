@@ -160,7 +160,7 @@ impl HttpClient {
 
         // Build request headers
         let mut request_headers = HeaderMap::new();
-        if let Ok(v) = HeaderValue::from_str(&format!("siteone-crawler/{}", version::CODE)) {
+        if let Ok(v) = HeaderValue::from_str(&format!("{}/{}", version::USER_AGENT_SIGNATURE, version::CODE)) {
             request_headers.insert("x-crawler-info", v);
         }
         if let Ok(v) = HeaderValue::from_str(user_agent) {

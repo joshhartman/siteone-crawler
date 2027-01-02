@@ -80,7 +80,7 @@ impl SeoAndOpenGraphResult {
     ///
     /// Delegates to the shared [`RobotsTxt`](crate::engine::robots_txt::RobotsTxt) parser so the
     /// SEO "Indexing" column uses the exact same rules as the crawler itself: user-agent scoping
-    /// (`*` / `SiteOne-Crawler`), `Allow:` overrides, and wildcard/`$`-anchor matching.
+    /// (`*` / `SiteOne`), `Allow:` overrides, and wildcard/`$`-anchor matching.
     ///
     /// Historically this did a naive global scan of every `Disallow:` line regardless of its
     /// `User-agent:` block, so a single `Disallow: /` targeting another bot (e.g. GPTBot/CCBot)
@@ -100,7 +100,7 @@ mod tests {
     /// Regression test for the v2.4.0 SEO "Indexing" column reporting every page as
     /// `DENY (robots.txt)` (issue #105). A `Disallow: /` under a *specific* bot's
     /// user-agent block (e.g. GPTBot/CCBot) must not deny pages for our crawler — only
-    /// rules under `*` / `SiteOne-Crawler` apply.
+    /// rules under `*` / `SiteOne` apply.
     #[test]
     fn disallow_all_for_other_bot_does_not_deny_our_crawler() {
         let robots = "\

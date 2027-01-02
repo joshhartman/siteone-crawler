@@ -27,7 +27,7 @@ static COMMENT_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"#.*").unwrap());
 /// Parsed robots.txt data for a single domain
 #[derive(Debug, Clone)]
 pub struct RobotsTxt {
-    /// Disallowed paths for the relevant user agents (* and SiteOne-Crawler)
+    /// Disallowed paths for the relevant user agents (* and SiteOne)
     disallowed_paths: Vec<String>,
     /// Allowed paths (override disallows) for the relevant user agents
     allowed_paths: Vec<String>,
@@ -38,7 +38,7 @@ pub struct RobotsTxt {
 }
 
 impl RobotsTxt {
-    /// Parse robots.txt content and extract rules for * and SiteOne-Crawler user agents
+    /// Parse robots.txt content and extract rules for * and SiteOne user agents
     pub fn parse(content: &str) -> Self {
         let mut disallowed_paths = Vec::new();
         let mut allowed_paths = Vec::new();
@@ -59,7 +59,7 @@ impl RobotsTxt {
                     current_user_agent = Some(m.as_str().trim().to_string());
                 }
             } else if let Some(ref ua) = current_user_agent
-                && (ua == "*" || ua == "SiteOne-Crawler")
+                && (ua == "*" || ua == crate::version::USER_AGENT_SIGNATURE)
             {
                 if let Some(caps) = DISALLOW_RE.captures(line) {
                     if let Some(m) = caps.get(1) {
@@ -292,7 +292,7 @@ Disallow: /
     #[test]
     fn test_siteone_crawler_user_agent() {
         let content = r#"
-User-agent: SiteOne-Crawler
+User-agent: SiteOne
 Disallow: /blocked/
 
 User-agent: Googlebot
@@ -300,7 +300,7 @@ Disallow: /google-only/
 "#;
         let robots = RobotsTxt::parse(content);
         assert!(!robots.is_allowed("/blocked/page"));
-        // /google-only/ is not disallowed for SiteOne-Crawler or *
+        // /google-only/ is not disallowed for SiteOne or *
         assert!(robots.is_allowed("/google-only/page"));
     }
 

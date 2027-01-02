@@ -2491,7 +2491,7 @@ mod tests {
         assert_eq!(
             final_user_agent_of(&[]),
             format!(
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{}.0.0.0 Safari/537.36 (SiteOne-Crawler)",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{}.0.0.0 Safari/537.36 (SiteOne)",
                 version::CHROME_MAJOR
             )
         );
@@ -2501,16 +2501,13 @@ mod tests {
     fn other_user_agents_are_not_touched_by_the_chrome_version() {
         assert_eq!(
             final_user_agent_of(&["--device=mobile"]),
-            "Mozilla/5.0 (iPhone; CPU iPhone OS 15_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.0 Mobile/15A5370a Safari/604.1 (SiteOne-Crawler)"
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 15_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.0 Mobile/15A5370a Safari/604.1 (SiteOne)"
         );
         assert_eq!(
             final_user_agent_of(&["--device=tablet"]),
-            "Mozilla/5.0 (Linux; Android 11; SAMSUNG SM-T875) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/14.0 Chrome/87.0.4280.141 Safari/537.36 (SiteOne-Crawler)"
+            "Mozilla/5.0 (Linux; Android 11; SAMSUNG SM-T875) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/14.0 Chrome/87.0.4280.141 Safari/537.36 (SiteOne)"
         );
-        assert_eq!(
-            final_user_agent_of(&["--user-agent=MyBot/1.0"]),
-            "MyBot/1.0 (SiteOne-Crawler)"
-        );
+        assert_eq!(final_user_agent_of(&["--user-agent=MyBot/1.0"]), "MyBot/1.0 (SiteOne)");
         assert_eq!(final_user_agent_of(&["--user-agent=MyBot/1.0 !"]), "MyBot/1.0");
     }
 
