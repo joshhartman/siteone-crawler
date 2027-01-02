@@ -192,11 +192,14 @@ fn serve(mut stream: TcpStream, shared: &Shared) {
         .and_then(|line| line.split(' ').nth(1))
         .unwrap_or("")
         .to_string();
-    let headers = lines
+    let headers: Vec<(String, String)> = lines
         .take_while(|line| !line.is_empty())
         .filter_map(|line| line.split_once(':'))
         .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_string()))
         .collect();
+    let signed_in = headers
+        .iter()
+        .any(|(name, value)| name == "cookie" && value == "guest=1");
     shared.requests.lock().expect("log").push(Request {
         path: path.clone(),
         headers,
@@ -222,6 +225,14 @@ fn serve(mut stream: TcpStream, shared: &Shared) {
             &[("Content-Type", "text/html"), ("Cf-Mitigated", "challenge")],
             page("Just a moment...", "").as_bytes(),
         ),
+        // A site that signs visitors in as guests: a redirect to itself until the cookie is sent back.
+        "/guest" if !signed_in => respond(
+            &mut stream,
+            "302 Found",
+            &[("Location", path.as_str()), ("Set-Cookie", "guest=1; Path=/; HttpOnly")],
+            b"",
+        ),
+        "/guest" => respond(&mut stream, "200 OK", &html, page("Guest page", "").as_bytes()),
         "/500" => respond(&mut stream, "500 Internal Server Error", &[], b"oops"),
         "/redirect/1" => respond(&mut stream, "301 Moved Permanently", &[("Location", "/redirect/2")], b""),
         "/redirect/2" => respond(&mut stream, "302 Found", &[("Location", "/redirect/3")], b""),

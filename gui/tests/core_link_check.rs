@@ -248,6 +248,39 @@ fn each_link_is_requested_once_and_nothing_the_page_references() {
 }
 
 #[test]
+fn cookies_last_for_the_redirects_of_one_link_only() {
+    let server = LinkServer::start();
+    let links = ["/guest?a", "/guest?b", "/ok"]
+        .iter()
+        .map(|path| link(server.url(path)))
+        .collect();
+    let one_worker = CheckSettings {
+        workers: 1,
+        ..settings(Duration::from_secs(5), Duration::from_millis(20))
+    };
+    let results = run(links, one_worker);
+    for path in ["/guest?a", "/guest?b"] {
+        let result = &results[&server.url(path)];
+        assert_eq!((result.outcome, result.status), (Outcome::Ok, Some(200)), "{result:?}");
+        assert_eq!(result.title.as_deref(), Some("Guest page"));
+    }
+    let sent: Vec<(String, Option<String>)> = server
+        .requests()
+        .iter()
+        .map(|request| (request.path.clone(), request.header("cookie").map(str::to_string)))
+        .collect();
+    let expected = [
+        ("/guest?a", None),
+        ("/guest?a", Some("guest=1")),
+        ("/guest?b", None),
+        ("/guest?b", Some("guest=1")),
+        ("/ok", None),
+    ]
+    .map(|(path, cookie)| (path.to_string(), cookie.map(str::to_string)));
+    assert_eq!(sent, expected);
+}
+
+#[test]
 fn requests_to_one_host_are_one_at_a_time_and_apart() {
     let server = LinkServer::start();
     let gap = Duration::from_millis(300);

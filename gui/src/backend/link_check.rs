@@ -10,7 +10,8 @@
 //!   else a current desktop Chrome string followed by `(SiteOne-Crawler)`),
 //!   `Accept: text/html,*/*` and the `Sec-Fetch-*` headers of a browser that opens a link
 //!   ([`NAVIGATION_HEADERS`]; reqwest adds `Accept-Encoding`). Never the site's `--http-auth`,
-//!   `--header` values or cookies (no cookie store).
+//!   `--header` values or cookies. Cookies that a link's own answers set are sent while its redirects
+//!   are followed (some sites redirect in a loop without them) and dropped before the next link.
 //! - **Network settings:** the run's `--proxy`; the run's `--timeout`, at least [`MIN_TIMEOUT`],
 //!   for the whole request including the body. TLS certificates are always verified: an invalid
 //!   certificate is a broken link (TLS error); `--accept-invalid-certs` is for the crawled site.
@@ -37,6 +38,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use reqwest::blocking::Client;
+use reqwest::cookie::{CookieStore, Jar};
 use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderValue};
 
 use super::catch_panic_unchecked;
@@ -375,7 +377,8 @@ impl Drop for CheckHandle {
 
 struct Shared {
     links: Vec<ExternalLink>,
-    client: Client,
+    /// One per worker, because a client holds the cookies of the link it checks.
+    clients: Vec<CheckClient>,
     scheduler: Mutex<HostScheduler>,
     cancel: Arc<AtomicBool>,
     sender: Sender<CheckMsg>,
@@ -408,8 +411,38 @@ pub(crate) fn install_crypto_provider() {
     });
 }
 
+/// The cookies of the link that is being checked.
+#[derive(Default)]
+struct LinkCookies(Mutex<Jar>);
+
+impl LinkCookies {
+    fn jar(&self) -> MutexGuard<'_, Jar> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn clear(&self) {
+        *self.jar() = Jar::default();
+    }
+}
+
+impl CookieStore for LinkCookies {
+    fn set_cookies(&self, cookie_headers: &mut dyn Iterator<Item = &HeaderValue>, url: &reqwest::Url) {
+        self.jar().set_cookies(cookie_headers, url);
+    }
+
+    fn cookies(&self, url: &reqwest::Url) -> Option<HeaderValue> {
+        self.jar().cookies(url)
+    }
+}
+
+/// An HTTP client that checks one link at a time.
+pub struct CheckClient {
+    client: Client,
+    cookies: Arc<LinkCookies>,
+}
+
 /// The HTTP client of a check (also used by a retry pass for external links).
-pub(crate) fn build_client(settings: &CheckSettings) -> Result<Client, String> {
+pub(crate) fn build_client(settings: &CheckSettings) -> Result<CheckClient, String> {
     install_crypto_provider();
     let mut headers = HeaderMap::new();
     headers.insert(ACCEPT, HeaderValue::from_static(ACCEPT_VALUE));
@@ -422,7 +455,9 @@ pub(crate) fn build_client(settings: &CheckSettings) -> Result<Client, String> {
     } else {
         user_agent(None)
     };
+    let cookies = Arc::new(LinkCookies::default());
     let mut builder = Client::builder()
+        .cookie_provider(Arc::clone(&cookies))
         .redirect(reqwest::redirect::Policy::limited(MAX_REDIRECTS))
         .timeout(settings.timeout)
         .connect_timeout(settings.timeout.min(MIN_TIMEOUT))
@@ -440,6 +475,7 @@ pub(crate) fn build_client(settings: &CheckSettings) -> Result<Client, String> {
     }
     builder
         .build()
+        .map(|client| CheckClient { client, cookies })
         .map_err(|error| format!("The HTTP client could not be created: {error}"))
 }
 
@@ -462,7 +498,7 @@ pub fn start(
     Ok(handle)
 }
 
-/// Builds the client (off the UI thread: it starts a runtime and loads the trust store) and starts
+/// Builds the clients (off the UI thread: it starts a runtime and loads the trust store) and starts
 /// the workers.
 fn coordinate(
     links: Vec<ExternalLink>,
@@ -471,8 +507,9 @@ fn coordinate(
     sender: Sender<CheckMsg>,
     waker: Box<dyn Fn() + Send + Sync>,
 ) {
-    let client = match catch_panic_unchecked(|| build_client(&settings)) {
-        Ok(Ok(client)) => client,
+    let workers = settings.workers.clamp(1, 16).min(links.len().max(1));
+    let clients = match catch_panic_unchecked(|| (0..workers).map(|_| build_client(&settings)).collect()) {
+        Ok(Ok(clients)) => clients,
         Ok(Err(error)) => {
             let _ = sender.send(CheckMsg::Failed(error));
             let _ = sender.send(CheckMsg::Finished);
@@ -486,13 +523,12 @@ fn coordinate(
             return;
         }
     };
-    let workers = settings.workers.clamp(1, 16).min(links.len().max(1));
     let hosts = links.iter().map(|link| host_key(&link.url)).collect();
     let origins = links.iter().map(|link| origin_key(&link.url)).collect();
     let shared = Arc::new(Shared {
         scheduler: Mutex::new(HostScheduler::new(hosts, settings.host_gap).with_origins(origins)),
         links,
-        client,
+        clients,
         cancel,
         sender,
         waker,
@@ -502,7 +538,7 @@ fn coordinate(
         let worker_shared = Arc::clone(&shared);
         let spawned = thread::Builder::new()
             .name(format!("siteone-gui-linkcheck-{number}"))
-            .spawn(move || work(&worker_shared));
+            .spawn(move || work(&worker_shared, number));
         if spawned.is_err() {
             // One worker fewer; the last one to end reports the end.
             end_worker(&shared);
@@ -517,7 +553,7 @@ fn end_worker(shared: &Shared) {
     }
 }
 
-fn work(shared: &Shared) {
+fn work(shared: &Shared, number: usize) {
     struct Exit<'a>(&'a Shared);
     impl Drop for Exit<'_> {
         fn drop(&mut self) {
@@ -525,6 +561,9 @@ fn work(shared: &Shared) {
         }
     }
     let _exit = Exit(shared);
+    let Some(client) = shared.clients.get(number) else {
+        return;
+    };
     loop {
         if shared.cancelled() {
             return;
@@ -546,7 +585,7 @@ fn work(shared: &Shared) {
                     shared.scheduler().release(index, Instant::now());
                     continue;
                 };
-                let result = catch_panic_unchecked(|| check_link(&shared.client, link, &shared.cancel))
+                let result = catch_panic_unchecked(|| check_link(client, link, &shared.cancel))
                     .unwrap_or_else(|_| internal_error(link));
                 {
                     let mut scheduler = shared.scheduler();
@@ -591,7 +630,7 @@ fn internal_error(link: &ExternalLink) -> LinkResult {
 }
 
 /// Checks one link with `client` (one `GET`, redirects followed) — see the module rules.
-pub fn check_link(client: &Client, link: &ExternalLink, cancel: &AtomicBool) -> LinkResult {
+pub fn check_link(client: &CheckClient, link: &ExternalLink, cancel: &AtomicBool) -> LinkResult {
     let started = Instant::now();
     let mut result = base_result(link);
     let Some(url) = request_url(&link.url) else {
@@ -600,7 +639,8 @@ pub fn check_link(client: &Client, link: &ExternalLink, cancel: &AtomicBool) -> 
         result.error = Some("Not an http or https URL.".to_string());
         return result;
     };
-    match client.get(&url).send() {
+    client.cookies.clear();
+    match client.client.get(&url).send() {
         Ok(mut response) => {
             let status = response.status().as_u16();
             result.status = Some(status);

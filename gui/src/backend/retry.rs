@@ -29,8 +29,6 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use reqwest::blocking::Client;
-
 use super::catch_panic_unchecked;
 use super::link_check::{self, CheckSettings, HostHealth};
 use super::runner::{self, RunMsg, RunRequest};
@@ -164,7 +162,7 @@ fn run_pass(
         waker();
         sent
     };
-    let mut client: Option<Result<Client, String>> = None;
+    let mut client: Option<Result<link_check::CheckClient, String>> = None;
     let mut ready_at: HashMap<String, Instant> = HashMap::new();
     // A host that does not answer is asked a few times, not once per URL.
     let mut health = HostHealth::default();

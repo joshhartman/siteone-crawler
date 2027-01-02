@@ -34,10 +34,10 @@ open = "5"
 chrono = "0.4"
 url = "2"
 # The external link check (backend/link_check.rs). Only features the crawler already enables on
-# these crates (reqwest: default + blocking + rustls; rustls: ring), so building both together
+# these crates (reqwest: default + blocking + cookies + rustls; rustls: ring), so building both together
 # changes nothing in the crawler. `rustls` is named for the `ring` provider the process installs
 # (as the crawler's main.rs does) and to recognise TLS errors.
-reqwest = { version = "0.13", features = ["blocking", "rustls"] }
+reqwest = { version = "0.13", features = ["blocking", "cookies", "rustls"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 # Link texts (backend/link_text.rs): parses the source pages, as the crawler's own HTML parser does.
 scraper = "0.27"

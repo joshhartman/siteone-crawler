@@ -258,7 +258,9 @@ after the crawl (`backend/link_check.rs`, no egui; workers + `mpsc` + waker like
   Headers: a User-Agent — the run's `--user-agent` with its trailing-`!` rule, else a current desktop
   Chrome string plus `(SiteOne-Crawler)` —, `Accept: text/html,*/*` and the `Sec-Fetch-*` headers of a browser
   that opens a link (Facebook answers a Chrome User-Agent without them with 400). Never the site's
-  `--http-auth`, `--header` values or cookies. The run's `--proxy`; its `--timeout`, at least 10 s,
+  `--http-auth`, `--header` values or cookies. Cookies that the link's own answers set are sent while
+  its redirects are followed (a site that signs visitors in as guests redirects in a loop without
+  them) and dropped before the next link. The run's `--proxy`; its `--timeout`, at least 10 s,
   for the whole request. Certificates are always verified (an invalid one is a TLS error).
 - **Reading the answer**: the final status and URL; only for an OK HTML answer at most 256 KB of the
   body (less once `</title` has arrived), from which the `<title>` is taken (UTF-8, else Latin-1;
