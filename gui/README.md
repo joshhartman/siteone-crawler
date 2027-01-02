@@ -54,7 +54,7 @@ queue and the newest answers) and `link-report.html` (the app's report of the ru
 cargo test -p siteone-crawler-gui
 ```
 
-runs everything:
+runs everything but the snapshots:
 
 - **Unit tests** in the source files (option schema vs. the CLI's options, argv round trip through
   the CLI's parser, events, run state, ANSI parsing, result JSON, storage, history, redaction).
@@ -67,11 +67,17 @@ runs everything:
   against one that speaks both on one port (`tests/tls_server`, with a throwaway self-signed
   certificate). `tests/core_powershell.rs` runs exported and pasted command lines in the real
   `pwsh` and `powershell` when present (skipped with a message otherwise).
-- **UI tests** `tests/ui_*.rs` with `egui_kittest`: interactions on every page, and PNG snapshots
-  of every page and tab (two sizes, light and dark) written to `gui/tests/snapshots/`. A snapshot
-  is checked for size and for not being blank, not compared with a reference image; look at the
-  PNGs to review the UI. The folder is git-ignored. Without a GPU adapter the rendering is skipped
-  with a message.
+- **UI tests** `tests/ui_*.rs` with `egui_kittest`: interactions on every page.
+
+**Snapshots** are PNG pictures of every page and tab (two sizes, light and dark) for reviewing the
+UI. They are written on request only, to `gui/tests/snapshots/` (git-ignored):
+
+```
+cargo test -p siteone-crawler-gui --test ui_snapshots --test ui_run_snapshots -- --ignored
+```
+
+A snapshot is checked for size and for not being blank, not compared with a reference image. Without
+a GPU adapter the rendering is skipped with a message.
 
 Gates before a change is done:
 

@@ -20,7 +20,6 @@ fn each_variant(
     prepare: impl Fn(&Env) -> siteone_crawler_gui::app::App,
     after: impl Fn(&mut egui_kittest::Harness<'_, siteone_crawler_gui::app::App>),
 ) {
-    let _gpu = ui_common::gpu_lock();
     for (size_name, size) in SIZES {
         for (theme_name, theme) in THEMES {
             let env = Env::new();
@@ -49,6 +48,7 @@ fn configured(env: &Env) -> siteone_crawler_gui::app::App {
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn setup_simple_view() {
     each_variant("setup-simple", configured, |_| {});
 }
@@ -64,11 +64,13 @@ fn accessibility_preset(env: &Env) -> siteone_crawler_gui::app::App {
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn setup_accessibility() {
     each_variant("setup-accessibility", accessibility_preset, |_| {});
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn setup_accessibility_documents() {
     each_variant("setup-accessibility-documents", accessibility_preset, |harness| {
         harness
@@ -79,8 +81,8 @@ fn setup_accessibility_documents() {
 
 /// The whole section in one picture: it is longer than the usual window.
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn setup_accessibility_whole_section() {
-    let _gpu = ui_common::gpu_lock();
     for (name, audit) in [("full", "Full audit"), ("custom", "Custom")] {
         let env = Env::new();
         let size = egui::vec2(1280.0, 1180.0);
@@ -98,16 +100,19 @@ fn setup_accessibility_whole_section() {
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn setup_empty_first_run() {
     each_variant("setup-first-run", |env| env.app(), |_| {});
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn setup_without_crawler() {
     each_variant("setup-no-crawler", |env| env.app_with(None, Vec::new()), |_| {});
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn setup_all_options_view() {
     each_variant("setup-all-options", configured, |harness| {
         harness.get_by_role_and_label(Role::RadioButton, "All options").click();
@@ -115,6 +120,7 @@ fn setup_all_options_view() {
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn setup_search() {
     each_variant(
         "setup-search",
@@ -128,6 +134,7 @@ fn setup_search() {
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn setup_ai_panel() {
     each_variant(
         "setup-ai",
@@ -159,6 +166,7 @@ fn setup_ai_panel() {
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn setup_command_preview_open_with_a_start_error() {
     each_variant(
         "setup-preview-error",
@@ -173,6 +181,7 @@ fn setup_command_preview_open_with_a_start_error() {
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn settings_page() {
     each_variant(
         "settings",
@@ -186,6 +195,7 @@ fn settings_page() {
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn a_confirmation_dialog() {
     each_variant("dialog-reset", configured, |harness| {
         harness.get_by_role_and_label(Role::Button, "Reset all").click();
@@ -219,6 +229,7 @@ fn paste_dialog(text: &'static str) -> impl Fn(&mut egui_kittest::Harness<'_, si
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn the_paste_dialog_with_a_detected_shell() {
     each_variant(
         "dialog-paste-detected",
@@ -230,6 +241,7 @@ fn the_paste_dialog_with_a_detected_shell() {
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn the_paste_dialog_asking_for_the_shell() {
     each_variant(
         "dialog-paste-ambiguous",
@@ -239,6 +251,7 @@ fn the_paste_dialog_asking_for_the_shell() {
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn setup_all_sections_open() {
     each_variant(
         "setup-sections",
@@ -266,4 +279,24 @@ fn setup_all_sections_open() {
                 .scroll_to_me();
         },
     );
+}
+
+/// The switches of the app itself under Setup → Scope.
+#[test]
+#[ignore = "writes pictures for people to look at"]
+fn setup_scope_switches() {
+    for (name, switch) in [
+        ("external-links", "Check external links"),
+        ("action-links", "Skip cart and action links"),
+        ("link-details", "Record every referring page"),
+    ] {
+        let env = Env::new();
+        let mut app = env.app();
+        app.session.config.check_external_links = true;
+        let mut harness = harness(app, LARGE, egui::Theme::Light);
+        settle(&mut harness);
+        harness.get_by_role_and_label(Role::CheckBox, switch).scroll_to_me();
+        settle(&mut harness);
+        snapshot(&mut harness, &format!("setup-{name}-1280x820-light"));
+    }
 }

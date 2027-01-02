@@ -1035,6 +1035,10 @@ impl Manager {
         let mut outputs: Vec<Box<dyn Output>> = Vec::new();
 
         if need_text {
+            // The banner animation takes 1.7 s: only where a person sees it.
+            let disable_animation = options.ci
+                || options.output_type != OutputType::Text
+                || !std::io::IsTerminal::is_terminal(&std::io::stdout());
             outputs.push(Box::new(TextOutput::new(
                 output_crawler_info.clone(),
                 options.extra_columns.clone(),
@@ -1049,8 +1053,8 @@ impl Manager {
                 options.workers as usize,
                 options.memory_limit.clone(),
                 options.output_type == OutputType::Text, // print_to_output
-                options.ci,                              // disable_animation
-                options.progress_interval as u64,        // progress_interval
+                disable_animation,
+                options.progress_interval as u64, // progress_interval
             )));
         }
 

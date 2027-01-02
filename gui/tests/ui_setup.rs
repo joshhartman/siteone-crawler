@@ -587,10 +587,6 @@ fn check_external_links_is_a_setting_of_the_app_not_of_the_command() {
     // Scope counts it as a change, and so does the "modified" state.
     assert!(shows_text(&harness, "1 changed"));
     assert!(state.is_modified());
-    {
-        let _gpu = ui_common::gpu_lock();
-        ui_common::snapshot(&mut harness, "setup-external-links-1280x820-light");
-    }
 
     harness
         .get_by_role_and_label(Role::CheckBox, "Check external links")
@@ -648,10 +644,6 @@ fn skipping_cart_and_action_links_is_on_by_default_and_says_so_in_the_command() 
     let mut expected = vec!["--ignore-regex:=/\\.pdf$/".to_string()];
     expected.extend(patterns.iter().cloned());
     assert_eq!(skip(&preview(harness.state())), expected);
-    {
-        let _gpu = ui_common::gpu_lock();
-        ui_common::snapshot(&mut harness, "setup-action-links-1280x820-light");
-    }
 
     // Kept in the session: off survives a restart.
     harness.get_by_role_and_label(Role::CheckBox, switch).click();
@@ -681,10 +673,6 @@ fn recording_every_referring_page_is_on_by_default_and_in_the_command() {
     settle(&mut harness);
     assert!(is_on(&harness, Role::CheckBox, switch));
     assert!(shows_text(&harness, "larger result on big sites"));
-    {
-        let _gpu = ui_common::gpu_lock();
-        ui_common::snapshot(&mut harness, "setup-link-details-1280x820-light");
-    }
     // Off: `=false` in the command, counted as a change.
     harness.get_by_role_and_label(Role::CheckBox, switch).click();
     settle(&mut harness);

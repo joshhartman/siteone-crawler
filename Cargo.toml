@@ -29,6 +29,11 @@ default-members = ["."]
 [profile.dev]
 debug = "line-tables-only"
 
+# Optimized dependencies: the GUI's snapshot tests, which render and save pictures, take about half
+# the time. Only the first build is slower; own code stays unoptimized.
+[profile.dev.package."*"]
+opt-level = 2
+
 [dependencies]
 tokio = { version = "1", features = ["full"] }
 reqwest = { version = "0.13", features = ["gzip", "brotli", "deflate", "rustls", "socks", "cookies", "stream", "blocking", "multipart"] }

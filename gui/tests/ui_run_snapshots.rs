@@ -20,7 +20,6 @@ const THEMES: [(&str, egui::Theme); 2] = [("light", egui::Theme::Light), ("dark"
 /// Renders the app `prepare` builds in every size and theme as `<name>-<size>-<theme>.png`;
 /// `after` acts on the settled harness (e.g. opens a tab).
 fn each_variant(name: &str, prepare: impl Fn(&Env, &mut App), after: impl Fn(&mut Harness<'_, App>)) {
-    let _gpu = ui_common::gpu_lock();
     for (size_name, size) in SIZES {
         for (theme_name, theme) in THEMES {
             let env = Env::new();
@@ -45,26 +44,31 @@ fn keep(control: runs::Control) {
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn run_without_a_run() {
     each_variant("run-empty", |_, app| app.page = Page::Run, |_| {});
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn run_live_overview() {
     each_variant("run-live-overview", |_, app| keep(runs::live(app)), |_| {});
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn run_live_urls() {
     each_variant("run-live-urls", |_, app| keep(runs::live(app)), tab("URLs"));
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn run_live_broken_links() {
     each_variant("run-live-broken", |_, app| keep(runs::live(app)), tab("Link checker"));
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn run_stopping() {
     each_variant(
         "run-stopping",
@@ -77,11 +81,13 @@ fn run_stopping() {
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn run_finished_overview() {
     each_variant("run-finished-overview", |_, app| keep(runs::finished(app)), |_| {});
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn run_finished_scores_expanded() {
     each_variant(
         "run-finished-deductions",
@@ -91,16 +97,19 @@ fn run_finished_scores_expanded() {
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn run_finished_urls() {
     each_variant("run-finished-urls", |_, app| keep(runs::finished(app)), tab("URLs"));
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn run_finished_broken_links() {
     each_variant("run-broken", |_, app| keep(runs::finished(app)), tab("Link checker"));
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn run_finished_without_broken_links() {
     each_variant(
         "run-broken-none",
@@ -110,6 +119,7 @@ fn run_finished_without_broken_links() {
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn run_external_check_running() {
     each_variant(
         "run-check-running",
@@ -122,6 +132,7 @@ fn run_external_check_running() {
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn run_external_check_done() {
     each_variant(
         "run-check-done",
@@ -134,6 +145,7 @@ fn run_external_check_done() {
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn run_external_links_all() {
     each_variant(
         "run-external-all",
@@ -148,6 +160,7 @@ fn run_external_links_all() {
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn run_external_check_overview() {
     each_variant(
         "run-check-overview",
@@ -157,11 +170,13 @@ fn run_external_check_overview() {
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn run_findings() {
     each_variant("run-findings", |_, app| keep(runs::finished(app)), tab("Findings"));
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn run_tables() {
     each_variant(
         "run-tables",
@@ -175,11 +190,13 @@ fn run_tables() {
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn run_ai() {
     each_variant("run-ai", |_, app| keep(runs::finished_ai(app)), tab("AI"));
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn run_accessibility() {
     each_variant(
         "run-accessibility",
@@ -189,6 +206,7 @@ fn run_accessibility() {
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn run_accessibility_checked_again() {
     each_variant(
         "run-accessibility-recheck",
@@ -198,41 +216,49 @@ fn run_accessibility_checked_again() {
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn run_files() {
     each_variant("run-files", |_, app| keep(runs::finished(app)), tab("Files"));
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn run_console() {
     each_variant("run-console", |_, app| keep(runs::finished(app)), tab("Console"));
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn run_failed() {
     each_variant("run-failed", |_, app| keep(runs::failed(app)), |_| {});
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn run_crashed() {
     each_variant("run-crashed", |_, app| keep(runs::crashed(app)), |_| {});
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn run_no_pages() {
     each_variant("run-no-pages", |_, app| keep(runs::no_pages(app)), |_| {});
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn run_config_error() {
     each_variant("run-config-error", |_, app| keep(runs::config_error(app)), |_| {});
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn history_empty() {
     each_variant("history-empty", |_, app| app.page = Page::History, |_| {});
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn history_with_runs() {
     each_variant(
         "history",
@@ -246,6 +272,7 @@ fn history_with_runs() {
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn history_with_a_damaged_run() {
     each_variant(
         "history-damaged",
@@ -267,6 +294,7 @@ fn history_with_a_damaged_run() {
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn run_opened_from_history() {
     each_variant(
         "run-past",
@@ -293,6 +321,7 @@ fn retried(harness: &mut Harness<'_, App>) {
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn run_retry_selection() {
     each_variant(
         "run-retry-selection",
@@ -329,6 +358,7 @@ fn by_page(harness: &mut Harness<'_, App>) {
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn run_broken_links_by_page() {
     each_variant("run-by-page", |_, app| keep(runs::finished(app)), by_page);
 }
@@ -336,6 +366,7 @@ fn run_broken_links_by_page() {
 /// By page with a retry queue (its view adds to the views) and two rows selected: the fullest
 /// toolbar.
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn run_broken_links_by_page_with_a_selection() {
     each_variant(
         "run-by-page-selection",
@@ -363,6 +394,7 @@ fn run_broken_links_by_page_with_a_selection() {
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn run_retry_running() {
     each_variant(
         "run-retry-running",
@@ -381,6 +413,7 @@ fn run_retry_running() {
 
 /// The Link checker after a pass: the URLs that answer OK now are gone, the one still broken stays.
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn run_retry_after_pass() {
     each_variant(
         "run-retry-after-pass",
@@ -396,6 +429,7 @@ fn run_retry_after_pass() {
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn run_retry_overview() {
     each_variant(
         "run-retry-overview",
@@ -408,6 +442,7 @@ fn run_retry_overview() {
 }
 
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn run_retry_files() {
     each_variant(
         "run-retry-files",
@@ -425,6 +460,7 @@ fn run_retry_files() {
 /// The Link checker with where each page references its broken link: a page (`:212`) and a
 /// stylesheet (`:1929`), by link and by page.
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn run_broken_links_with_positions() {
     each_variant(
         "run-broken-positions",
@@ -446,6 +482,7 @@ fn run_broken_links_with_positions() {
 /// "+N more" for a link on many pages, the external links with all their pages — by link and by
 /// page; the URLs tab with Depth and In links; the pages linking to a URL.
 #[test]
+#[ignore = "writes pictures for people to look at"]
 fn run_with_link_data() {
     let checked = |harness: &mut Harness<'_, App>| {
         runs::with_check(harness.state_mut(), 88, false);

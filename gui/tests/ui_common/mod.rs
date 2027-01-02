@@ -6,7 +6,8 @@
 //! adapter and on the system fonts (Segoe UI when present), so a comparison would make
 //! `cargo test` fail on another machine for no fault of the code. Each snapshot is rendered,
 //! checked to have the window's size and to be no blank canvas, and written to
-//! `gui/tests/snapshots/<name>.png` for a person to look at. Without a wgpu adapter the snapshot is
+//! `gui/tests/snapshots/<name>.png` for a person to look at, so the tests that write them only run on
+//! request (`-- --ignored`, see `gui/README.md`). Without a wgpu adapter the snapshot is
 //! skipped with a message.
 
 #![allow(dead_code)]
@@ -17,11 +18,13 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use eframe::egui;
-use egui_kittest::Harness;
+use eframe::egui_wgpu::{RendererOptions, WgpuSetup, WgpuSetupExisting};
+use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::{Harness, LazyRenderer};
 use siteone_crawler_gui::app::{App, AppDeps, CrawlerProbe, FileDialogs, FileRequest};
 use siteone_crawler_gui::model::paths::AppPaths;
 use siteone_crawler_gui::model::schema::OptionSchema;
@@ -132,6 +135,9 @@ pub fn harness(mut app: App, size: egui::Vec2, theme: egui::Theme) -> Harness<'s
         .with_theme(theme)
         .with_max_steps(24)
         .with_context_setup(siteone_crawler_gui::theme::install_fonts)
+        .renderer(LazyRenderer::new(|| {
+            WgpuTestRenderer::from_setup(shared_gpu().expect("checked by `snapshot`"))
+        }))
         .build_ui_state(
             |ui, app: &mut App| {
                 let window = ui.ctx().content_rect();
@@ -142,9 +148,10 @@ pub fn harness(mut app: App, size: egui::Vec2, theme: egui::Theme) -> Harness<'s
         )
 }
 
-/// Runs frames until the UI settles, with background tasks completed in between.
+/// Runs frames until the UI settles, with background tasks completed in between. While a task runs, a
+/// spinner may keep the UI from settling; afterwards it must settle.
 pub fn settle(harness: &mut Harness<'_, App>) {
-    harness.run();
+    harness.run_ok();
     for _ in 0..3 {
         if harness.state().pending_tasks() == 0 {
             break;
@@ -153,8 +160,9 @@ pub fn settle(harness: &mut Harness<'_, App>) {
             harness.state_mut().wait_for_background(Duration::from_secs(20)),
             "background tasks did not finish"
         );
-        harness.run();
+        harness.run_ok();
     }
+    harness.run();
 }
 
 /// Whether a label (or any node) shows text containing `needle`.
@@ -169,22 +177,25 @@ pub fn shows_text(harness: &Harness<'_, App>, needle: &str) -> bool {
         .is_some()
 }
 
-/// Serializes everything that creates or drops a wgpu device: drivers do not all survive several
-/// devices being created at once from parallel test threads. Hold it for a harness's whole life.
-pub fn gpu_lock() -> MutexGuard<'static, ()> {
-    static GPU: Mutex<()> = Mutex::new(());
-    GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-/// Call with [`gpu_lock`] held.
-fn wgpu_available() -> bool {
-    static AVAILABLE: OnceLock<bool> = OnceLock::new();
-    *AVAILABLE.get_or_init(|| {
+/// The one wgpu device of the test process, used by every harness: creating a device is slow, and
+/// drivers do not all survive several devices being created at once from parallel test threads.
+/// `None` without a wgpu adapter.
+fn shared_gpu() -> Option<WgpuSetup> {
+    static GPU: OnceLock<Option<WgpuSetupExisting>> = OnceLock::new();
+    GPU.get_or_init(|| {
         std::panic::catch_unwind(|| {
-            let _ = egui_kittest::wgpu::WgpuTestRenderer::new();
+            let state = create_render_state(default_wgpu_setup(), RendererOptions::PREDICTABLE);
+            WgpuSetupExisting {
+                instance: state.instance,
+                adapter: state.adapter,
+                device: state.device,
+                queue: state.queue,
+            }
         })
-        .is_ok()
+        .ok()
     })
+    .clone()
+    .map(WgpuSetup::Existing)
 }
 
 pub fn snapshot_dir() -> PathBuf {
@@ -192,16 +203,21 @@ pub fn snapshot_dir() -> PathBuf {
 }
 
 /// Renders the harness and writes `snapshots/<name>.png` after checking that it is a real image.
-/// Call with [`gpu_lock`] held.
+/// Tests run in parallel; only the rendering itself is done by one at a time.
 pub fn snapshot(harness: &mut Harness<'_, App>, name: &str) {
     // The pointer of the last click would cover what it clicked (and show a hover state).
     harness.input_mut().events.push(egui::Event::PointerGone);
     harness.run_ok();
-    if !wgpu_available() {
+    if shared_gpu().is_none() {
         eprintln!("snapshot {name} skipped: no wgpu adapter is available");
         return;
     }
-    let image = match std::panic::catch_unwind(AssertUnwindSafe(|| harness.render())) {
+    static RENDERING: Mutex<()> = Mutex::new(());
+    let rendered = {
+        let _one_at_a_time = RENDERING.lock().unwrap_or_else(PoisonError::into_inner);
+        std::panic::catch_unwind(AssertUnwindSafe(|| harness.render()))
+    };
+    let image = match rendered {
         Ok(Ok(image)) => image,
         Ok(Err(error)) => {
             eprintln!("snapshot {name} skipped: rendering failed ({error})");
