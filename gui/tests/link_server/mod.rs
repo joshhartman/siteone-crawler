@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// The size of the `/big` body.
-pub const BIG_BODY: usize = 5 * 1024 * 1024;
+/// The size of the `/big` body: far more than the socket buffers take in before the client closes.
+pub const BIG_BODY: usize = 64 * 1024 * 1024;
 
 /// A request as the server saw it.
 #[derive(Debug, Clone)]

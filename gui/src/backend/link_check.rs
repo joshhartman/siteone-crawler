@@ -7,7 +7,7 @@
 //!   [`MAX_REDIRECTS`]); the chain counts as that one check. Nothing else is requested: not the
 //!   page's images, scripts, styles or links.
 //! - **Headers:** `User-Agent` ([`user_agent`]: the run's `--user-agent` with its trailing-`!` rule,
-//!   else a current desktop Chrome string followed by `(SiteOne)`),
+//!   else a current desktop Chrome string followed by `(SiteOne-Crawler)`),
 //!   `Accept: text/html,*/*` and the `Sec-Fetch-*` headers of a browser that opens a link
 //!   ([`NAVIGATION_HEADERS`]; reqwest adds `Accept-Encoding`). Never the site's `--http-auth`,
 //!   `--header` values or cookies (no cookie store).
@@ -106,7 +106,7 @@ impl CheckSettings {
 }
 
 /// The User-Agent of the check: `custom` (the run's `--user-agent`) with the CLI's rule — a
-/// trailing `!` is removed and means "no signature", otherwise ` (SiteOne)` is
+/// trailing `!` is removed and means "no signature", otherwise ` (SiteOne-Crawler)` is
 /// added — or the crawler's default desktop string (`siteone_crawler::version::CHROME_MAJOR`)
 /// with the signature.
 pub fn user_agent(custom: Option<&str>) -> String {

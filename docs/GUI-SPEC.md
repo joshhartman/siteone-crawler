@@ -256,7 +256,7 @@ after the crawl (`backend/link_check.rs`, no egui; workers + `mpsc` + waker like
   as `<link href>` counts as a file.
 - **One check per link**: one `GET` following at most 10 redirects (the chain is that one check).
   Headers: a User-Agent — the run's `--user-agent` with its trailing-`!` rule, else a current desktop
-  Chrome string plus `(SiteOne)` —, `Accept: text/html,*/*` and the `Sec-Fetch-*` headers of a browser
+  Chrome string plus `(SiteOne-Crawler)` —, `Accept: text/html,*/*` and the `Sec-Fetch-*` headers of a browser
   that opens a link (Facebook answers a Chrome User-Agent without them with 400). Never the site's
   `--http-auth`, `--header` values or cookies. The run's `--proxy`; its `--timeout`, at least 10 s,
   for the whole request. Certificates are always verified (an invalid one is a TLS error).
@@ -1150,7 +1150,7 @@ one crawler per URL (`--url-list`, §4.9). Snapshots `run-link-data-broken*`, `r
 
 **Link check tests** (`gui/tests/core_link_check.rs`, a small HTTP server written in the test on
 `127.0.0.1`/`::1`, `tests/link_server`): 200 with a title, 404, 403, 500, a redirect chain, a
-redirect loop, a timeout, a closed connection, garbage, a 5 MB body (read stops at the cap), plain
+redirect loop, a timeout, a closed connection, garbage, a 64 MB body (read stops at the cap), plain
 text, TLS against a plain port — exactly one request per checked link and none for what the pages
 reference; the site's headers and cookies never sent; one request at a time per host with the gap;
 a cancelled check sends nothing more; source pages fetched once, credentials only to the site, no

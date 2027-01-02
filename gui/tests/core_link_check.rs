@@ -224,7 +224,7 @@ fn each_link_is_requested_once_and_nothing_the_page_references() {
     for path in ["/img.png", "/app.js", "/style.css", "/other"] {
         assert_eq!(counts.get(path), None, "{path} was requested: {counts:?}");
     }
-    // The client stopped reading the 5 MB body at its limit.
+    // The client stopped reading the body at its limit.
     // The server's write fails once the client has closed; under load that takes a moment.
     let deadline = Instant::now() + Duration::from_secs(10);
     while server.big_written().is_empty() && Instant::now() < deadline {
